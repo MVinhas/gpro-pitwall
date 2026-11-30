@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Every release is published as an annotated git tag of the same name.
 
+## [1.21.50] - 2026-11-30
+
+### Fixed
+- A login code no longer fails as "Invalid code or expired" in a browser that had used the sign-up form: starting a login or a registration now drops the other's pending state, so the code is checked on the right path.
+- Signing up again with the email of a deactivated account now says so once the code is right, instead of rejecting the correct code as "Invalid code or expired"; a deactivated account's username is reported as taken at the form, before any code is sent.
+
 ## [1.21.49] - 2026-11-25
 
 ### Fixed

@@ -7,6 +7,7 @@ namespace App\Controller;
 use App\Http\Request;
 use App\Service\AuthService;
 use App\Service\EmailService;
+use App\Support\PendingAuth;
 use Twig\Environment;
 
 class AuthController
@@ -82,8 +83,7 @@ class AuthController
             exit;
         }
 
-        $_SESSION['auth_pending_user_id'] = $result['user_id'];
-        $_SESSION['auth_remember'] = $request->post('remember') === '1';
+        PendingAuth::beginLogin($_SESSION, $result['user_id'], $request->post('remember') === '1');
         $_SESSION['flash'] =
             'If the username exists, a code has been sent to the registered email.';
 
@@ -108,7 +108,7 @@ class AuthController
             exit;
         }
 
-        $_SESSION['auth_pending_registration_id'] = $result['registration_id'];
+        PendingAuth::beginRegistration($_SESSION, $result['registration_id']);
         $_SESSION['flash'] =
             'Almost there — check your email for the verification code to finish creating your account.';
 
@@ -128,12 +128,13 @@ class AuthController
         // upstream decides which path runs.
         if (isset($_SESSION['auth_pending_registration_id'])) {
             $registrationId = (int) $_SESSION['auth_pending_registration_id'];
-            if ($this->auth->verifyRegistration($registrationId, $code, $remember)['success']) {
+            $result = $this->auth->verifyRegistration($registrationId, $code, $remember);
+            if ($result['success']) {
                 unset($_SESSION['auth_pending_registration_id'], $_SESSION['auth_remember']);
                 $this->redirectAfterVerify();
             }
 
-            $_SESSION['flash'] = 'Invalid code or expired.';
+            $_SESSION['flash'] = $result['error'];
             header('Location: /verify');
             exit;
         }
