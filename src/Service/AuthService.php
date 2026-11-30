@@ -49,6 +49,9 @@ class AuthService
      */
     public const string HARVEST_OWED = 'harvest_owed';
 
+    public const string DEACTIVATED_ACCOUNT_ERROR =
+        'This email belongs to a deactivated Pitwall account. Email admin@gpro-pitwall.com to have it restored.';
+
     public function __construct(
         private readonly UserRepository $users,
         private readonly TokenRepository $tokens,
@@ -103,10 +106,10 @@ class AuthService
         }
 
         // Username availability is surfaced deliberately: it's standard UX (you
-        // must let the user pick another), only verified accounts are checked,
-        // and it leaks nothing private. Email existence is the sensitive bit and
-        // is handled below, not here.
-        if ($this->users->findByUsername($username)) {
+        // must let the user pick another) and it leaks nothing private. A
+        // soft-deleted account still holds its name. Email existence is the
+        // sensitive bit and is handled below, not here.
+        if ($this->users->usernameIsTaken($username)) {
             return ['success' => false, 'error' => 'Username is already taken.'];
         }
 
@@ -180,7 +183,12 @@ class AuthService
             // the UNIQUE constraint is the authority. Discard the pending row.
             $this->pending->delete($registrationId);
             $this->securityLog->event('register_promote_conflict', ['registration_id' => $registrationId]);
-            return ['success' => false, 'error' => 'That username or email is already registered.'];
+
+            // The code proved the visitor owns this email, so naming its
+            // deactivated account reveals nothing they don't already own.
+            return ['success' => false, 'error' => $this->users->emailBelongsToDeletedAccount($email)
+                ? self::DEACTIVATED_ACCOUNT_ERROR
+                : 'That username or email is already registered.'];
         }
 
         if ($user === null) {

@@ -337,6 +337,42 @@ final class AuthServiceTest extends TestCase
         $this->assertSame('coyote', $this->db->query('SELECT username FROM users')->fetchColumn());
     }
 
+    /**
+     * A soft-deleted row still owns its username in the UNIQUE index, so a code
+     * could never promote it: the form has to say so before any code is sent.
+     */
+    public function testTheUsernameOfASoftDeletedAccountIsTakenAtTheForm(): void
+    {
+        $this->userRepo()->softDelete($this->makeVerifiedUser('frank'));
+        $mailsBefore = count(glob($this->mailDir . '/*.eml') ?: []);
+
+        $result = $this->auth->register('frank', 'frank-new@example.invalid', '', '127.0.0.1');
+
+        $this->assertFalse($result['success']);
+        $this->assertStringContainsString('Username', $result['error']);
+        $this->assertSame($mailsBefore, count(glob($this->mailDir . '/*.eml') ?: []), 'no code may be sent');
+    }
+
+    /**
+     * The form keeps the email-existence oracle closed, so the code is sent. Once
+     * the code proves the visitor owns the address, they are told the account is
+     * deactivated instead of being refused a code that is right.
+     */
+    public function testRegisteringTheEmailOfADeactivatedAccountSaysSoOnceTheCodeIsRight(): void
+    {
+        $this->userRepo()->softDelete($this->makeVerifiedUser('gina'));
+
+        $result = $this->auth->register('gina2', 'gina@example.invalid', '', '127.0.0.1');
+        $this->assertTrue($result['success']);
+        $this->setPendingCode($result['registration_id'], '123456');
+
+        $verify = $this->auth->verifyRegistration($result['registration_id'], '123456');
+
+        $this->assertFalse($verify['success']);
+        $this->assertSame(AuthService::DEACTIVATED_ACCOUNT_ERROR, $verify['error']);
+        $this->assertSame(0, $this->pendingCount());
+    }
+
     public function testUsernameWithHtmlMetacharactersIsRejected(): void
     {
         foreach (['<svg/onload>', 'a"b', "a'b", 'a&b', 'a/b', 'a\\b', 'a=b', 'a<b', 'jean-luc', 'mr.x', 'a b c'] as $bad) {
