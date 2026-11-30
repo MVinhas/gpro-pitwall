@@ -36,8 +36,8 @@ use App\Engineer\SeasonObjective;
  *     avg_pos: ?float,
  *     last3: int,
  *     pace: float,
- *     projected_pts: int,
- *     projected_pos: int,
+ *     projected_pts: ?int,
+ *     projected_pos: ?int,
  *     cumulative: list<int>
  * }
  * @phpstan-type Line array{
@@ -49,7 +49,7 @@ use App\Engineer\SeasonObjective;
  *     per_race: ?float,
  *     margin: ?int,
  *     holder: ?string,
- *     projected_in: bool,
+ *     projected_in: ?bool,
  *     pace_needed: ?float,
  *     scenarios: list<Scenario>,
  *     ways: list<Way>,
@@ -321,20 +321,28 @@ final class SeasonStandings
             'avg_pos' => $posCount > 0 ? round($posSum / $posCount, 1) : null,
             'last3' => $last3,
             'pace' => round($pace, 2),
-            'projected_pts' => (int) round($pts + $pace * ($onOffer / SeasonObjective::POINTS_PER_RACE)),
-            'projected_pos' => 0,
+            // No race run, no pace: nothing to project (as SeasonObjective::projectedPos()).
+            'projected_pts' => $racesRun > 0
+                ? (int) round($pts + $pace * ($onOffer / SeasonObjective::POINTS_PER_RACE))
+                : null,
+            'projected_pos' => null,
             'cumulative' => $cumulative,
         ];
     }
 
     /**
      * Final position on current pace: projected points, ties kept in today's order.
+     * Left null before the first race, when there is no pace to project.
      *
      * @param list<Row> $rows sorted by pos
      * @return list<Row>
      */
     private static function withProjectedPos(array $rows): array
     {
+        if ($rows === [] || $rows[0]['projected_pts'] === null) {
+            return $rows;
+        }
+
         $order = array_keys($rows);
         usort($order, static fn (int $a, int $b): int => [$rows[$b]['projected_pts'], $rows[$a]['pos']]
             <=> [$rows[$a]['projected_pts'], $rows[$b]['pos']]);
@@ -419,6 +427,8 @@ final class SeasonStandings
         $needed = self::pointsToSecure($own['pts'], array_column($others, 'max'), $linePos);
         $out = self::isOut($own['max'], array_column($others, 'pts'), $linePos);
         $status = match (true) {
+            // Season over: GPRO's final order has already settled any tie on points.
+            $racesLeft === 0 => $own['pos'] <= $linePos ? self::CLINCHED : self::OUT,
             $out => self::OUT,
             $needed === 0 => self::CLINCHED,
             $needed <= $onOffer => self::REACHABLE,
@@ -434,10 +444,14 @@ final class SeasonStandings
 
         // The pace that would beat the manager projected to finish on the line:
         // the $linePos-th best of the others on current pace, the one to stay ahead of.
-        $byPace = $others;
-        usort($byPace, static fn (array $a, array $b): int => [$b['projected_pts'], $a['pos']]
-            <=> [$a['projected_pts'], $b['pos']]);
-        $paceRival = $byPace[$linePos - 1] ?? null;
+        // Before the first race there is no pace, so no rival and no pace to report.
+        $paceRival = null;
+        if ($own['projected_pts'] !== null) {
+            $byPace = $others;
+            usort($byPace, static fn (array $a, array $b): int => [$b['projected_pts'], $a['pos']]
+                <=> [$a['projected_pts'], $b['pos']]);
+            $paceRival = $byPace[$linePos - 1] ?? null;
+        }
         $target = $paceRival === null ? null : $paceRival['projected_pts'];
         $paceNeeded = $target === null || $racesLeft === 0
             ? null
@@ -452,7 +466,7 @@ final class SeasonStandings
             'per_race' => $status === self::REACHABLE && $racesLeft > 0 ? round($needed / $racesLeft, 1) : null,
             'margin' => $margin,
             'holder' => $holder === null || $holder['own'] ? null : $holder['name'],
-            'projected_in' => $own['projected_pos'] <= $linePos,
+            'projected_in' => $own['projected_pos'] === null ? null : $own['projected_pos'] <= $linePos,
             'pace_needed' => $paceNeeded,
             'scenarios' => $status === self::NEEDS_HELP ? self::scenarios($others, $own, $linePos, $racesLeft) : [],
             'ways' => $status === self::REACHABLE ? self::ways($needed, $racesLeft) : [],
@@ -520,7 +534,7 @@ final class SeasonStandings
 
     /**
      * How the average the line needs compares with the manager's own so far.
-     * Null when there is nothing to compare (no rival on the line, no race left).
+     * Null when there is nothing to compare (no race run yet, no rival on the line, no race left).
      */
     public static function paceStatus(?float $needed, float $ownPace): ?string
     {

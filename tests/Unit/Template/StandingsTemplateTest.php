@@ -138,6 +138,42 @@ final class StandingsTemplateTest extends TestCase
         self::assertStringNotContainsString('Out of reach on pace', $html);
     }
 
+    public function testChartSeriesIsAListWhenAZeroStartManagerRanksMidTable(): void
+    {
+        // A manager with no start ranked above one who has raced left a gap in filter's
+        // keys, json_encode wrote an object, and the picker's series.filter() threw.
+        $payload = self::payload();
+        $idle = $payload['managers'][2];
+        $idle['IDM'] = 9;
+        $idle['pts'] = '0';
+        $idle['results'] = array_fill(0, SeasonObjective::RACES, ['pos' => '-', 'pts' => '-', 'grid' => '-']);
+        $payload['managers'][2]['pos'] = '4';
+        array_splice($payload['managers'], 2, 0, [$idle]);
+
+        $html = $this->render(SeasonStandings::build($payload, 2));
+
+        self::assertSame(1, preg_match('/id="stChart" data-series="([^"]*)"/', $html, $m));
+        $series = json_decode(html_entity_decode($m[1], ENT_QUOTES | ENT_HTML5), true, flags: JSON_THROW_ON_ERROR);
+        self::assertIsArray($series);
+        self::assertTrue(array_is_list($series));
+        self::assertSame([1, 2, 3], array_column($series, 'id'));
+    }
+
+    public function testBeforeTheFirstRaceNothingReadsAsBehindPace(): void
+    {
+        $payload = self::payload();
+        foreach ($payload['managers'] as $i => $manager) {
+            $payload['managers'][$i]['pts'] = '0';
+            $payload['managers'][$i]['results'] = array_fill(0, SeasonObjective::RACES, ['pos' => '-', 'pts' => '-', 'grid' => '-']);
+        }
+
+        $html = $this->render(SeasonStandings::build($payload, 2));
+
+        self::assertMatchesRegularExpression('#On current pace</p>\s*<p class="t-value">—</p>\s*<p class="t-caption">After the first race</p>#', $html);
+        self::assertStringNotContainsString('Behind pace', $html);
+        self::assertDoesNotMatchRegularExpression('/\bP0\b/', $html);
+    }
+
     public function testTheManagersOwnTableShowsGoalsAndChart(): void
     {
         $html = $this->render(SeasonStandings::build(self::payload(), 2));

@@ -123,14 +123,13 @@
     /* Line-chart series (Standings points progression): identity only, never state.
        The manager's own line is the blue; rivals take slots 1-5 in this fixed order
        and are capped there, never cycled. Green and red are left out because they
-       carry state here. Validated as one set for colour-blind and normal separation
-       on both surfaces; three light slots sit under 3:1, so the chart ships with a
-       named legend and the tables beside it. */
+       carry state here. Validated as one set for colour-blind and normal separation;
+       every light slot clears 3:1 against both surface and slate-50, as UI colour must. */
     --color-chart-you: light-dark(#2a78d6, #3987e5);
     --color-chart-1:   light-dark(#eb6834, #d95926);
-    --color-chart-2:   light-dark(#1baf7a, #199e70);
-    --color-chart-3:   light-dark(#eda100, #c98500);
-    --color-chart-4:   light-dark(#e87ba4, #d55181);
+    --color-chart-2:   light-dark(#19a271, #199e70);
+    --color-chart-3:   light-dark(#bf8200, #c98500);
+    --color-chart-4:   light-dark(#e36192, #d55181);
     --color-chart-5:   light-dark(#6250d6, #9085e9);
 }
 

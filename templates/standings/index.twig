@@ -191,8 +191,8 @@
     {# ---- What it takes ---- #}
     {% if not own %}
         {# No archived Menu, or its IDM is not in this table: the maths needs to know which row is yours. #}
-        <div class="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800" data-standings-no-own>
-            We couldn't find you in this table, so the goals, rivals and chart are hidden. Re-sync to refresh it.
+        <div class="notice notice-warn" data-standings-no-own>
+            <span class="font-bold">You're not in this table.</span> The goals, rivals and chart need your row, so they are hidden. Re-sync to refresh it.
         </div>
     {% endif %}
     {% if own %}
@@ -212,8 +212,13 @@
                     </div>
                     <div>
                         <p class="t-label">On current pace</p>
-                        <p class="t-value">P{{ own.projected_pos }} · {{ own.projected_pts }} pts</p>
-                        <p class="t-caption">{{ own.pace|number_format(1) }} pts per race so far</p>
+                        {% if own.projected_pos is null %}
+                            <p class="t-value">—</p>
+                            <p class="t-caption">After the first race</p>
+                        {% else %}
+                            <p class="t-value">P{{ own.projected_pos }} · {{ own.projected_pts }} pts</p>
+                            <p class="t-caption">{{ own.pace|number_format(1) }} pts per race so far</p>
+                        {% endif %}
                     </div>
                     <div>
                         <p class="t-label">Form, last {{ min(3, races_run) }} races</p>
@@ -304,7 +309,7 @@
                                     {% else %}
                                         <td class="dt-td text-right" title="Races both of you finished: you ahead – them ahead">{{ r.h2h_ahead }}–{{ r.h2h_behind }}</td>
                                     {% endif %}
-                                    <td class="dt-td text-right hidden md:table-cell">P{{ r.row.projected_pos }} · {{ r.row.projected_pts }}</td>
+                                    <td class="dt-td text-right hidden md:table-cell">{{ r.row.projected_pos is null ? '—' : 'P' ~ r.row.projected_pos ~ ' · ' ~ r.row.projected_pts }}</td>
                                 </tr>
                             {% endfor %}
                         </tbody>
@@ -331,7 +336,8 @@
         {% set default_idms = series|map(s => s.idm) %}
         {% set top = max([1]|merge(series|map(s => s.cumulative|last ?: 0))) %}
         {% set w = 640 %}{% set h = 240 %}
-        {% set chart_data = rows|filter(r => r.started > 0)|map(r => {id: r.idm, name: r.name, pos: r.pos, pts: r.pts, me: r.own, c: r.cumulative, on: r.idm in default_idms}) %}
+        {# merge renumbers the keys filter leaves gappy, so json_encode writes a list, not an object. #}
+        {% set chart_data = []|merge(rows|filter(r => r.started > 0)|map(r => {id: r.idm, name: r.name, pos: r.pos, pts: r.pts, me: r.own, c: r.cumulative, on: r.idm in default_idms})) %}
         {% embed 'partials/_acc.twig' with { id: 'standings-chart', title: 'Points progression' } %}
             {% block verdict %}<span class="block text-xs text-slate-600 tabular-nums group-open/acc:hidden">You {{ own.pts }} pts · {{ own.pace|number_format(1) }} a race</span>{% endblock %}
             {% block body %}

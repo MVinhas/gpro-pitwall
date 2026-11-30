@@ -287,6 +287,55 @@ final class SeasonStandingsTest extends TestCase
         self::assertSame(6, $view['positions'][1]['needed']);
     }
 
+    public function testBeforeTheFirstRaceThereIsNoPaceOrProjection(): void
+    {
+        // Nobody has raced: every pace is 0.0, and a needed average of 0.1 used to read "Behind pace".
+        $view = SeasonStandings::build(self::payload([
+            self::manager(1, 'A', 1, [], SeasonObjective::GREEN),
+            self::manager(2, 'Me', 2, [], SeasonObjective::GREEN),
+            self::manager(3, 'C', 3, []),
+        ]), 2);
+
+        self::assertSame(0, $view['races_run']);
+        self::assertNull($view['own']['projected_pts']);
+        self::assertNull($view['own']['projected_pos']);
+        self::assertNotSame([], $view['positions']);
+        foreach (array_merge($view['lines'], $view['positions']) as $line) {
+            self::assertNull($line['pace_needed'], $line['key']);
+            self::assertNull($line['pace_status'], $line['key']);
+            self::assertNull($line['pace_rival'], $line['key']);
+            self::assertNull($line['projected_in'], $line['key']);
+        }
+    }
+
+    public function testAFinishedSeasonSettlesATieOnALineByTablePosition(): void
+    {
+        // All 17 run. Me and Tied both on 117 either side of the promotion line: GPRO's
+        // final order has already decided it, so nothing is left needing help.
+        $managers = [
+            self::manager(1, 'Leader', 1, array_fill(0, 17, 1), SeasonObjective::GREEN),
+            self::manager(2, 'Me', 2, array_merge(array_merge(...array_fill(0, 8, [2, 3])), [4]), SeasonObjective::GREEN),
+            self::manager(3, 'Tied', 3, array_merge(array_merge(...array_fill(0, 8, [3, 2])), [4])),
+            self::manager(4, 'Far', 4, array_fill(0, 17, 8)),
+        ];
+        $mine = SeasonStandings::build(self::payload($managers), 2);
+        $theirs = SeasonStandings::build(self::payload($managers), 3);
+
+        self::assertSame(0, $mine['races_left']);
+        self::assertSame($mine['rows'][1]['pts'], $mine['rows'][2]['pts']);
+
+        $promote = self::line($mine, 'promote');
+        self::assertSame(SeasonStandings::CLINCHED, $promote['status']);
+        self::assertSame([], $promote['scenarios']);
+        self::assertSame(SeasonStandings::OUT, self::line($theirs, 'promote')['status']);
+
+        foreach ([$mine, $theirs] as $view) {
+            self::assertNotContains(SeasonStandings::NEEDS_HELP, array_column($view['lines'], 'status'));
+            self::assertSame([$view['own']['pos']], array_column($view['positions'], 'line_pos'));
+            self::assertSame(SeasonStandings::CLINCHED, $view['positions'][0]['status']);
+        }
+    }
+
     public function testRookieGroupHasNoRelegationLineButOthersDo(): void
     {
         $rows = [

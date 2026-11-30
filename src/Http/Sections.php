@@ -53,7 +53,6 @@ final class Sections
         'Engineer'    => 'Race Engineer',
     ];
 
-    /** Resolve a display spelling or alias to its canonical section name. */
     /** Screens only an admin's navigation offers. */
     public const array ADMIN_SECTIONS = [
         'Race Engineer', 'Debrief', 'Season', 'Division Baseline', 'Division Differences',
@@ -79,6 +78,7 @@ final class Sections
         ));
     }
 
+    /** Resolve a display spelling or alias to its canonical section name. */
     public static function canonical(string $section): string
     {
         return self::ALIASES[$section] ?? $section;
