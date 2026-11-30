@@ -152,9 +152,7 @@ final class StandingsTemplateTest extends TestCase
 
         $html = $this->render(SeasonStandings::build($payload, 2));
 
-        self::assertSame(1, preg_match('/id="stChart" data-series="([^"]*)"/', $html, $m));
-        $series = json_decode(html_entity_decode($m[1], ENT_QUOTES | ENT_HTML5), true, flags: JSON_THROW_ON_ERROR);
-        self::assertIsArray($series);
+        $series = self::chartSeries($html);
         self::assertTrue(array_is_list($series));
         self::assertSame([1, 2, 3], array_column($series, 'id'));
     }
@@ -172,6 +170,78 @@ final class StandingsTemplateTest extends TestCase
         self::assertMatchesRegularExpression('#On current pace</p>\s*<p class="t-value">—</p>\s*<p class="t-caption">After the first race</p>#', $html);
         self::assertStringNotContainsString('Behind pace', $html);
         self::assertDoesNotMatchRegularExpression('/\bP0\b/', $html);
+    }
+
+    /** @return list<array<string, mixed>> */
+    private static function chartSeries(string $html): array
+    {
+        self::assertSame(1, preg_match('/id="stChart" data-series="([^"]*)"/', $html, $m));
+        $series = json_decode(html_entity_decode($m[1], ENT_QUOTES | ENT_HTML5), true, flags: JSON_THROW_ON_ERROR);
+        self::assertIsArray($series);
+
+        return $series;
+    }
+
+    /** The template's payload with one manager's results emptied: in the table, no start. */
+    private static function withoutStarts(int $index): array
+    {
+        $payload = self::payload();
+        $payload['managers'][$index]['pts'] = '0';
+        $payload['managers'][$index]['results'] = array_fill(0, SeasonObjective::RACES, ['pos' => '-', 'pts' => '-', 'grid' => '-']);
+
+        return $payload;
+    }
+
+    public function testTheManagerWithNoStartIsStillInTheInteractiveChart(): void
+    {
+        $series = self::chartSeries($this->render(SeasonStandings::build(self::withoutStarts(2), 3)));
+
+        self::assertSame([3], array_column(array_filter($series, static fn (array $s): bool => $s['me']), 'id'));
+    }
+
+    public function testARivalWithNoStartTakesNoChartSlot(): void
+    {
+        $html = $this->render(SeasonStandings::build(self::withoutStarts(2), 1));
+        $series = self::chartSeries($html);
+
+        // Every manager ticked by default has a line to draw, and the static chart draws only those.
+        $ticked = array_column(array_filter($series, static fn (array $s): bool => $s['on']), 'id');
+        self::assertSame([1, 2], $ticked);
+        self::assertSame(1, preg_match('#<svg viewBox="-4 -4.*?</svg>#s', $html, $svg));
+        self::assertSame(count($ticked), substr_count($svg[0], '<polyline'));
+    }
+
+    public function testBeforeTheFirstRaceTheFormSaysSo(): void
+    {
+        $payload = self::payload();
+        foreach (array_keys($payload['managers']) as $i) {
+            $payload['managers'][$i]['pts'] = '0';
+            $payload['managers'][$i]['results'] = array_fill(0, SeasonObjective::RACES, ['pos' => '-', 'pts' => '-', 'grid' => '-']);
+        }
+
+        $html = $this->render(SeasonStandings::build($payload, 2));
+
+        self::assertStringNotContainsString('last 0 races', $html);
+        self::assertStringNotContainsString('Last 0', $html);
+        self::assertStringNotContainsString('needs others', $html);
+        self::assertMatchesRegularExpression('#Form</p>\s*<p class="t-value">—</p>#', $html);
+    }
+
+    public function testAFinishedSeasonCallsTheRivalsTheClosestInTheTable(): void
+    {
+        $manager = static fn (int $pos, int $finish): array => [
+            'name' => 'Manager ' . $pos, 'pos' => (string) $pos, 'IDM' => $pos, 'manBgColor' => '',
+            'pts' => (string) (17 * [1 => 10, 2 => 8, 3 => 6][$finish]),
+            'results' => array_fill(0, SeasonObjective::RACES, ['pos' => (string) $finish, 'pts' => '0', 'grid' => '-']),
+        ];
+        $view = SeasonStandings::build(['group' => 'Rookie - 1', 'managers' => [$manager(1, 1), $manager(2, 2), $manager(3, 3)]], 2);
+
+        $html = $this->render($view);
+
+        self::assertStringContainsString('Closest in the table', $html);
+        self::assertStringContainsString('The managers nearest you in the final table.', $html);
+        self::assertStringNotContainsString('Direct rivals', $html);
+        self::assertStringNotContainsString('in play', $html);
     }
 
     public function testTheManagersOwnTableShowsGoalsAndChart(): void

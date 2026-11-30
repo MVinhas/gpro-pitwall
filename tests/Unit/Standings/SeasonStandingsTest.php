@@ -234,16 +234,18 @@ final class SeasonStandingsTest extends TestCase
     {
         // 14 run, 3 left. Me 120 (max 150), leader 125: 36 to be sure on the blunt bound,
         // but if I win all three the leader scores at most 3 × 8 = 24 and ends on 149.
+        // That is in my hands, so it reads as reachable: all 30 on offer, a win every race.
         $view = SeasonStandings::build(self::payload([
             self::manager(1, 'Leader', 1, array_merge(array_fill(0, 12, 1), [4, 9]), SeasonObjective::GREEN),
             self::manager(2, 'Me', 2, array_merge(array_fill(0, 12, 1), [9, 9])),
         ]), 2);
 
         $win = self::line($view, 'win');
-        self::assertSame(SeasonStandings::NEEDS_HELP, $win['status']);
-        self::assertSame(1, $win['scenarios'][0]['finish']);
-        self::assertSame(0, $win['scenarios'][0]['need']);
-        self::assertSame([], $win['scenarios'][0]['threats']);
+        self::assertSame(SeasonStandings::REACHABLE, $win['status']);
+        self::assertSame(30, $win['needed']);
+        self::assertSame(10.0, $win['per_race']);
+        self::assertSame([], $win['scenarios']);
+        self::assertSame([['best' => 1, 'best_count' => 3, 'other' => null, 'other_count' => 0, 'total' => 30]], $win['ways']);
     }
 
     public function testScenarioCountsHowManyThreatsMustFallBehind(): void
@@ -334,6 +336,41 @@ final class SeasonStandingsTest extends TestCase
             self::assertSame([$view['own']['pos']], array_column($view['positions'], 'line_pos'));
             self::assertSame(SeasonStandings::CLINCHED, $view['positions'][0]['status']);
         }
+    }
+
+    public function testBeforeTheFirstRaceEveryGoalIsInTheManagersHands(): void
+    {
+        // All on 0: the blunt bound needs 171 of 170, yet winning all 17 leaves a rival 136 at most.
+        $view = SeasonStandings::build(self::payload([
+            self::manager(1, 'A', 1, [], SeasonObjective::GREEN),
+            self::manager(2, 'Me', 2, [], SeasonObjective::GREEN),
+            self::manager(3, 'C', 3, []),
+            self::manager(4, 'D', 4, [], SeasonObjective::RED),
+        ], 'Amateur - 1'), 2);
+
+        self::assertSame(['win', 'promote', 'stay'], array_column($view['lines'], 'key'));
+        // Last of four is mine whatever happens; every finish above it is open and in my hands.
+        $last = array_pop($view['positions']);
+        self::assertSame(['pos4', SeasonStandings::CLINCHED], [$last['key'], $last['status']]);
+        foreach (array_merge($view['lines'], $view['positions']) as $line) {
+            self::assertSame(SeasonStandings::REACHABLE, $line['status'], $line['key']);
+            self::assertSame(170, $line['needed'], $line['key']);
+            self::assertSame([], $line['scenarios'], $line['key']);
+        }
+    }
+
+    public function testAFinishedSeasonListsTheNearestManagersAsRivals(): void
+    {
+        // Nobody is in play once all 17 are run; the card shows who is nearest instead of only a tie.
+        $view = SeasonStandings::build(self::payload([
+            self::manager(1, 'Leader', 1, array_fill(0, 17, 1)),
+            self::manager(2, 'Me', 2, array_fill(0, 17, 2)),
+            self::manager(3, 'Third', 3, array_fill(0, 17, 3)),
+        ]), 2);
+
+        self::assertSame(0, $view['races_left']);
+        self::assertSame(['Leader', 'Third'], array_map(static fn (array $r): string => $r['row']['name'], $view['rivals']));
+        self::assertSame([34, -34], array_column($view['rivals'], 'gap'));
     }
 
     public function testRookieGroupHasNoRelegationLineButOthersDo(): void

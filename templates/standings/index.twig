@@ -221,9 +221,15 @@
                         {% endif %}
                     </div>
                     <div>
-                        <p class="t-label">Form, last {{ min(3, races_run) }} races</p>
-                        <p class="t-value">{{ own.last3 }} pts</p>
-                        <p class="t-caption">Average finish {{ own.avg_pos is null ? '—' : 'P' ~ own.avg_pos }} · {{ own.wins }} wins · {{ own.podiums }} podiums</p>
+                        {% if races_run == 0 %}
+                            <p class="t-label">Form</p>
+                            <p class="t-value">—</p>
+                            <p class="t-caption">After the first race</p>
+                        {% else %}
+                            <p class="t-label">Form, last {{ min(3, races_run) }} races</p>
+                            <p class="t-value">{{ own.last3 }} pts</p>
+                            <p class="t-caption">Average finish {{ own.avg_pos is null ? '—' : 'P' ~ own.avg_pos }} · {{ own.wins }} wins · {{ own.podiums }} podiums</p>
+                        {% endif %}
                     </div>
                 </div>
 
@@ -248,7 +254,7 @@
                     <p class="text-sm text-slate-600">No longer possible: {{ gone|join(', ') }}.</p>
                 {% endif %}
                 <p class="t-caption">
-                    "To be sure" holds even if every rival won every race left; a tie is never counted as safe.
+                    "To be sure" holds even if every rival won every race left, or, when it means winning them all, scored second in each; a tie is never counted as safe.
                     When it is no longer in your hands alone, it shows a few ways it can still happen: if you finish the same
                     place every race left, how far back each rival must finish (on average; the points in brackets are what
                     counts). When you win every race, a rival can score at most 8 a race, for second place.
@@ -266,8 +272,9 @@
     {# ---- Direct rivals ---- #}
     {% if rivals %}
         {% set nearest = (rivals|sort((a, b) => [a.gap|abs, a.row.pos] <=> [b.gap|abs, b.row.pos]))|first %}
-        {% embed 'partials/_acc.twig' with { id: 'standings-rivals', title: 'Direct rivals' } %}
-            {% block verdict %}<span class="block text-xs text-slate-600 tabular-nums group-open/acc:hidden">{{ rivals|length }} in play · closest {{ nearest.row.name }}, {{ nearest.gap > 0 ? '+' ~ nearest.gap : nearest.gap }}</span>{% endblock %}
+        {# Once the season is over nobody is in play: the card lists the nearest managers instead. #}
+        {% embed 'partials/_acc.twig' with { id: 'standings-rivals', title: races_left == 0 ? 'Closest in the table' : 'Direct rivals' } %}
+            {% block verdict %}<span class="block text-xs text-slate-600 tabular-nums group-open/acc:hidden">{{ rivals|length }} {{ races_left == 0 ? 'nearest' : 'in play' }} · closest {{ nearest.row.name }}, {{ nearest.gap > 0 ? '+' ~ nearest.gap : nearest.gap }}</span>{% endblock %}
             {% block body %}
             {% import 'standings/index.twig' as m %}
 
@@ -280,7 +287,7 @@
                                 <th class="dt-th text-right">Pts</th>
                                 <th class="dt-th text-right">Gap</th>
                                 <th class="dt-th text-right hidden sm:table-cell">Max</th>
-                                <th class="dt-th text-right">Last {{ min(3, races_run) }}</th>
+                                <th class="dt-th text-right">Last {{ races_run > 0 ? min(3, races_run) : 3 }}</th>
                                 <th class="dt-th text-right hidden sm:table-cell">Avg finish</th>
                                 <th class="dt-th text-right hidden md:table-cell">Wins · podiums</th>
                                 <th class="dt-th text-right">Head to head</th>
@@ -315,7 +322,7 @@
                         </tbody>
                     </table>
                 </div>
-                <p class="t-caption">Managers who can still finish ahead of you, or you of them. Gap is their points minus yours; head to head counts the races you both finished.</p>
+                <p class="t-caption">{{ races_left == 0 ? 'The managers nearest you in the final table.' : 'Managers who can still finish ahead of you, or you of them.' }} Gap is their points minus yours; head to head counts the races you both finished.</p>
 
             {% endblock %}
         {% endembed %}
@@ -331,13 +338,14 @@
            names so Tailwind finds them. Five rival slots, never cycled: the chart starts
            on the five rivals closest in points. #}
         {% set strokes = ['stroke-chart-1', 'stroke-chart-2', 'stroke-chart-3', 'stroke-chart-4', 'stroke-chart-5'] %}
-        {% set closest = rivals|sort((a, b) => [a.gap|abs, a.row.pos] <=> [b.gap|abs, b.row.pos])|slice(0, strokes|length)|map(r => r.row) %}
+        {# A rival with no start has no line in the interactive chart, so it never takes a slot. #}
+        {% set closest = rivals|filter(r => r.row.started > 0)|sort((a, b) => [a.gap|abs, a.row.pos] <=> [b.gap|abs, b.row.pos])|slice(0, strokes|length)|map(r => r.row) %}
         {% set series = [own]|merge(closest|sort((a, b) => a.pos <=> b.pos)) %}
         {% set default_idms = series|map(s => s.idm) %}
         {% set top = max([1]|merge(series|map(s => s.cumulative|last ?: 0))) %}
         {% set w = 640 %}{% set h = 240 %}
         {# merge renumbers the keys filter leaves gappy, so json_encode writes a list, not an object. #}
-        {% set chart_data = []|merge(rows|filter(r => r.started > 0)|map(r => {id: r.idm, name: r.name, pos: r.pos, pts: r.pts, me: r.own, c: r.cumulative, on: r.idm in default_idms})) %}
+        {% set chart_data = []|merge(rows|filter(r => r.started > 0 or r.own)|map(r => {id: r.idm, name: r.name, pos: r.pos, pts: r.pts, me: r.own, c: r.cumulative, on: r.idm in default_idms})) %}
         {% embed 'partials/_acc.twig' with { id: 'standings-chart', title: 'Points progression' } %}
             {% block verdict %}<span class="block text-xs text-slate-600 tabular-nums group-open/acc:hidden">You {{ own.pts }} pts · {{ own.pace|number_format(1) }} a race</span>{% endblock %}
             {% block body %}

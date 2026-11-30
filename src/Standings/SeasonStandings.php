@@ -159,7 +159,7 @@ final class SeasonStandings
             'own' => $own,
             'lines' => $own === null ? [] : self::lines($rows, $own, $racesLeft),
             'positions' => $own === null ? [] : self::positions($rows, $own, $racesLeft),
-            'rivals' => $own === null ? [] : self::rivals($rows, $own),
+            'rivals' => $own === null ? [] : self::rivals($rows, $own, $racesLeft),
         ];
     }
 
@@ -434,6 +434,14 @@ final class SeasonStandings
             $needed <= $onOffer => self::REACHABLE,
             default => self::NEEDS_HELP,
         };
+        $scenarios = $status === self::NEEDS_HELP ? self::scenarios($others, $own, $linePos, $racesLeft) : [];
+        // The blunt bound lets every rival win every race, but they cannot win the ones the
+        // manager wins: when winning all of them is enough, the goal is in their hands after all.
+        if (array_filter($scenarios, static fn (array $sc): bool => $sc['need'] === 0) !== []) {
+            $status = self::REACHABLE;
+            $needed = $onOffer;
+            $scenarios = [];
+        }
 
         // Today's margin: points clear of the first manager outside the line when
         // inside it (positive), points short of the line holder when outside (negative).
@@ -468,7 +476,7 @@ final class SeasonStandings
             'holder' => $holder === null || $holder['own'] ? null : $holder['name'],
             'projected_in' => $own['projected_pos'] === null ? null : $own['projected_pos'] <= $linePos,
             'pace_needed' => $paceNeeded,
-            'scenarios' => $status === self::NEEDS_HELP ? self::scenarios($others, $own, $linePos, $racesLeft) : [],
+            'scenarios' => $scenarios,
             'ways' => $status === self::REACHABLE ? self::ways($needed, $racesLeft) : [],
             'pace_target' => $target,
             'pace_points' => $target === null ? null : max(0, $target - $own['pts'] + 1),
@@ -603,16 +611,20 @@ final class SeasonStandings
 
     /**
      * Managers still in play against this one: each can still finish ahead of the other.
+     * Once the season is over nobody is, so it is the managers nearest in the final table.
      *
      * @param list<Row> $rows
      * @param Row $own
      * @return list<Rival>
      */
-    private static function rivals(array $rows, array $own): array
+    private static function rivals(array $rows, array $own, int $racesLeft): array
     {
         $rivals = [];
         foreach ($rows as $row) {
-            if ($row['own'] || $row['max'] < $own['pts'] || $own['max'] < $row['pts']) {
+            if ($row['own']) {
+                continue;
+            }
+            if ($racesLeft > 0 && ($row['max'] < $own['pts'] || $own['max'] < $row['pts'])) {
                 continue;
             }
             $ahead = $behind = 0;
