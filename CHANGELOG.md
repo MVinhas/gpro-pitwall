@@ -6,6 +6,53 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Every release is published as an annotated git tag of the same name.
 
+## [1.21.50] - 2026-11-30
+
+### Fixed
+- A login code no longer fails as "Invalid code or expired" in a browser that had used the sign-up form: starting a login or a registration now drops the other's pending state, so the code is checked on the right path.
+- Signing up again with the email of a deactivated account now says so once the code is right, instead of rejecting the correct code as "Invalid code or expired"; a deactivated account's username is reported as taken at the form, before any code is sent.
+
+## [1.21.49] - 2026-11-25
+
+### Fixed
+- Race points follow GPRO's scale, 10-8-6-5-4-3-2-1 for the top 8 (Rules 1.5), instead of Formula 1's
+  25-18-15-12-10-8-6-4-2-1 down to 10th. Both the personal race archive and the shared race corpus stored the
+  wrong figure, so the Debrief's points totals and averages were inflated and 9th and 10th scored points they
+  never earned. A migration recalculates every stored race from its finishing position (#173, spotted by
+  allibragi in #171).
+- The Debrief's "Most impressive" score weighs points ×5 on the new scale (was ×2 on the old one), so a win's
+  result still counts 50 and the ranking keeps its balance between result and places gained.
+
+## [1.21.48] - 2026-11-25
+
+### Security
+- **Security:** Twig 3.31.1 (from 3.27.1), for the eight advisories published on 23 and 24 November 2026, among
+  them missing autoescaping for a variable named like a macro import alias (CVE-2026-133771) and several sandbox
+  allow-list bypasses. Ships together with 1.21.47, which never deployed: its CI stopped at the dependency audit.
+
+## [1.21.47] - 2026-11-25
+
+### Changed
+- Hanoi's track figures are refitted from all 93 managers' races there: per-part wear (brakes and suspension wear
+  far less than estimated, chassis and underbody more), fuel (about 0.06 L/km more, some 18 L a race) and the
+  base setup (engine +58, brakes +86, gearbox +130, suspension -123). The track is no longer marked as new.
+
+## [1.21.46] - 2026-11-21
+
+### Added
+- Hanoi, new in season 113, has best-guess track figures built from the other tracks, so every screen advises for
+  it: car wear, strategy, testing and the race engineer's CTR, risk and boost. Each screen that reads an estimated
+  track says at the top that the track is new and its figures are best guesses until its races tune them.
+
+## [1.21.45] - 2026-11-21
+
+### Fixed
+- A race on a track Pitwall has no data for (Hanoi, new in season 113) no longer gets false advice. The race
+  engineer said "Nothing to swap" on a car with parts at 97 % and dropped its CTR, risk and boost lines without
+  a word; it now says it has no wear figures for the track, names the most worn parts, and says why Step 3 has
+  no race settings. The testing check reads the car's own wear, so parts above 90 % still block the session,
+  and the Cockpit shows a caution notice in place of the hidden wear card.
+
 ## [1.21.44] - 2026-11-13
 
 ### Changed

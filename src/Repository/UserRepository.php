@@ -48,6 +48,28 @@ class UserRepository
         return $result ? $this->hydrate($result) : null;
     }
 
+    /**
+     * Whether a new account may not take this username: a soft-deleted row
+     * still holds it in the UNIQUE index, so it counts as taken too.
+     */
+    public function usernameIsTaken(string $username): bool
+    {
+        $stmt = $this->pdo->prepare("SELECT 1 FROM users WHERE username = :username LIMIT 1");
+        $stmt->execute(['username' => $username]);
+
+        return $stmt->fetchColumn() !== false;
+    }
+
+    public function emailBelongsToDeletedAccount(string $email): bool
+    {
+        $stmt = $this->pdo->prepare(
+            "SELECT 1 FROM users WHERE email_hash = :hash AND deleted_at IS NOT NULL LIMIT 1"
+        );
+        $stmt->execute(['hash' => $this->crypto->hash($email)]);
+
+        return $stmt->fetchColumn() !== false;
+    }
+
     /** @return array<string, mixed>|null */
     public function findById(int $id): ?array
     {

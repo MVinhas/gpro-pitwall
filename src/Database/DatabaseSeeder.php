@@ -6,6 +6,7 @@ namespace App\Database;
 
 use PDO;
 use App\Security\ApiTokenCrypto;
+use App\Support\RacePoints;
 
 class DatabaseSeeder
 {
@@ -16,7 +17,7 @@ class DatabaseSeeder
      * calls migrate() on every request; this version lets a warm database skip
      * the entire DDL + scan + legacy-encryption pass.
      */
-    private const int SCHEMA_VERSION = 22;
+    private const int SCHEMA_VERSION = 25;
 
     /** Race-time facts added to both race tables (see addReplayColumns()). */
     private const array REPLAY_COLUMNS = [
@@ -78,6 +79,7 @@ class DatabaseSeeder
         $this->createRaceTelemetryTable();
         $this->repairPhantomTdFlags();
         $this->createUserRaceHistoryTable();
+        $this->recomputeRacePoints();
         $this->createUserApiArchiveTable();
         $this->createProjectionTables();
         $this->createSeasonObjectiveTable();
@@ -145,14 +147,14 @@ class DatabaseSeeder
                 fuel_consumption, tyre_wear, wing_split, fuel_per_lap, fuel_per_lap_wet, tyre_wear_factor,
                 wear_chassis, wear_engine, wear_fwing, wear_rwing, wear_underbody, wear_sidepod,
                 wear_cooling, wear_gearbox, wear_brakes, wear_suspension, wear_electronics,
-                boost_dry, boost_wet, overtaking, grip
+                boost_dry, boost_wet, overtaking, grip, estimated
             ) VALUES (
                 :id, :name, :lap_length, :laps, :distance, :avg_speed, :corners, :pit_time,
                 :base_wings, :base_engine, :base_brakes, :base_gear, :base_suspension,
                 :fuel_consumption, :tyre_wear, :wing_split, :fuel_per_lap, :fuel_per_lap_wet, :tyre_wear_factor,
                 :wear_chassis, :wear_engine, :wear_fwing, :wear_rwing, :wear_underbody, :wear_sidepod,
                 :wear_cooling, :wear_gearbox, :wear_brakes, :wear_suspension, :wear_electronics,
-                :boost_dry, :boost_wet, :overtaking, :grip
+                :boost_dry, :boost_wet, :overtaking, :grip, :estimated
             )
         ");
 
@@ -205,6 +207,7 @@ class DatabaseSeeder
 
                 ':overtaking' => trim($row[2] ?? ''),
                 ':grip' => trim($row[16] ?? ''),
+                ':estimated' => strtolower(trim($row[13] ?? '')) === 'estimate' ? 1 : 0,
             ]);
             $count++;
         }
@@ -527,6 +530,26 @@ class DatabaseSeeder
             'UPDATE race_telemetry SET has_td = 0
              WHERE has_td = 1 AND (td_overall IS NULL OR td_overall = 0)'
         );
+    }
+
+    /**
+     * Rows stored before 1.21.49 carry F1's 25-18-15… points. Rewrites both
+     * tables on GPRO's scale from the stored finish; a row with no finish keeps
+     * NULL. Idempotent: the result depends only on final_pos.
+     */
+    private function recomputeRacePoints(): void
+    {
+        foreach (['race_telemetry', 'user_race_history'] as $table) {
+            $update = $this->db->prepare(
+                "UPDATE {$table} SET points = :points WHERE final_pos = :finish"
+            );
+            foreach (RacePoints::TABLE as $finish => $points) {
+                $update->execute([':points' => $points, ':finish' => $finish]);
+            }
+            $this->db->prepare(
+                "UPDATE {$table} SET points = 0 WHERE final_pos > :last"
+            )->execute([':last' => array_key_last(RacePoints::TABLE)]);
+        }
     }
 
     /**
@@ -1239,7 +1262,14 @@ class DatabaseSeeder
         $cols = $stmt === false ? [] : $stmt->fetchAll(PDO::FETCH_ASSOC);
         $existing = array_column($cols, 'name');
 
-        $added = ['boost_dry' => 'REAL', 'boost_wet' => 'REAL', 'overtaking' => 'TEXT', 'grip' => 'TEXT'];
+        $added = [
+            'boost_dry' => 'REAL',
+            'boost_wet' => 'REAL',
+            'overtaking' => 'TEXT',
+            'grip' => 'TEXT',
+            // A new GPRO track's row is a best guess until its races tune it; screens say so.
+            'estimated' => 'INTEGER NOT NULL DEFAULT 0',
+        ];
         foreach ($added as $col => $type) {
             if (!in_array($col, $existing, true)) {
                 $this->db->exec("ALTER TABLE tracks ADD COLUMN {$col} {$type}");
