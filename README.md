@@ -41,6 +41,9 @@ wait on GPRO: one whose data isn't cached yet opens as an outline and fills in w
   as it changes.
 - **Testing** — the testing track's demands vs your car, the points split across Test /
   R&D / Engineering / Car Character, gains per 5 laps per priority, and the ideal setup.
+- **Standings** — your group's season table and what it takes to win, promote or stay up:
+  the points that make each goal certain, every finish still possible, the rivals in play
+  and a points-progression chart.
 - **Training Planner** — cumulative effect of every program × count combination, with
   attribute bounds respected and projected Overall Ability before and after.
 - **Car Wear** — each part's wear race by race over the next five races, with when to replace
@@ -167,7 +170,7 @@ Source of truth is GitHub; deployment is a manual file copy to any PHP 8.5 host.
 - **Twig 3** templates; **Tailwind v4** compiled to a static asset (no CDN, no in-browser compile). Light and dark themes ship in one stylesheet: every design token is a CSS `light-dark()` pair switched by `color-scheme`, so System mode tracks the OS with zero JavaScript.
 - **SQLite** via PDO — emails and API tokens encrypted at rest (AES-256-GCM).
 - **PHPMailer 7** for SMTP; dev writes `.eml` files instead.
-- **PHPUnit 13** — 2661 tests, 8527 assertions — with **PHPStan level 8** and enforced type-declaration coverage (100% return/property/constant + `strict_types`; 99.5% param). Twig linted by a native `bin/twig_lint.php` built on Twig's own parser. CI measures statement coverage with `pcov` and enforces a floor (currently 59%, ratcheted up as coverage grows).
+- **PHPUnit 13** — 2705 tests, 8759 assertions — with **PHPStan level 8** and enforced type-declaration coverage (100% return/property/constant + `strict_types`; 99.5% param). Twig linted by a native `bin/twig_lint.php` built on Twig's own parser. CI measures statement coverage with `pcov` and enforces a floor (currently 59%, ratcheted up as coverage grows).
 - **Timestamps stored and served as UTC**, localised per visitor in the browser — no server-side timezone config.
 
 ## Architecture
