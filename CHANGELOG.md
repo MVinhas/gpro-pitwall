@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Every release is published as an annotated git tag of the same name.
 
+## [1.22.0] - 2026-12-03
+
+### Added
+- Standings screen, after Testing in the menu: the group's season table and what it takes to win the group, earn
+  promotion or stay up. It shows the points that make each goal certain, every finish still possible with the
+  results it needs, the rivals still in play and a points-progression chart. It reads the Standings table every sync
+  already archives, so it spends no API calls (#171, by allibragi).
+
 ## [1.21.50] - 2026-11-30
 
 ### Fixed
