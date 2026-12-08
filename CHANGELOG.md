@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Every release is published as an annotated git tag of the same name.
 
+## [1.22.2] - 2026-12-08
+
+### Security
+- **Security:** PHPMailer 7.1.1 → 7.5.0 (constraint now `^7.4`), clearing three advisories published 2026-12-04
+  against versions below 7.4.0: header injection through the MIME part `type` and the DKIM properties, and a ReDoS
+  in `html2text()`. Pitwall uses none of those paths, but `composer audit` fails CI on any advisory.
+
 ## [1.22.1] - 2026-12-08
 
 ### Changed
