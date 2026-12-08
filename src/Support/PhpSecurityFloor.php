@@ -17,7 +17,7 @@ namespace App\Support;
  */
 final readonly class PhpSecurityFloor
 {
-    public const string DEFAULT = '8.5.12';
+    public const string DEFAULT = '8.6.0';
 
     private string $minimum;
 

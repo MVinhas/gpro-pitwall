@@ -48,6 +48,8 @@ final class SessionBudgetTest extends TestCase
 
     private function openSession(string $id): void
     {
+        // PHP 8.6 strict mode only accepts an id whose session already exists.
+        touch($this->dir . '/sess_' . $id);
         session_id($id);
         $this->assertTrue(session_start());
         $_SESSION = ['user_id' => 7, 'api_limit' => 100, 'api_limit_updated_at' => 1];

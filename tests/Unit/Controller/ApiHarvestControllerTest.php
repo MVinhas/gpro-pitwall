@@ -123,6 +123,8 @@ final class ApiHarvestControllerTest extends TestCase
             ini_set('session.cache_limiter', ''),
         ];
         try {
+            // PHP 8.6 strict mode only accepts an id whose session already exists.
+            touch($dir . '/sess_harvestowed');
             session_id('harvestowed');
             $this->assertTrue(session_start());
             $_SESSION = ['user_id' => 7, AuthService::HARVEST_OWED => true, 'api_limit' => 80, 'api_limit_updated_at' => 1];
@@ -161,6 +163,8 @@ final class ApiHarvestControllerTest extends TestCase
             ini_set('session.cache_limiter', ''),
         ];
         try {
+            // PHP 8.6 strict mode only accepts an id whose session already exists.
+            touch($dir . '/sess_harvestrelease');
             session_id('harvestrelease');
             $this->assertTrue(session_start());
             $_SESSION = ['user_id' => 7];
@@ -201,6 +205,8 @@ final class ApiHarvestControllerTest extends TestCase
             ini_set('session.cache_limiter', ''),
         ];
         try {
+            // PHP 8.6 strict mode only accepts an id whose session already exists.
+            touch($dir . '/sess_harvestbudget');
             session_id('harvestbudget');
             $this->assertTrue(session_start());
             $_SESSION = ['user_id' => 7, 'api_limit' => 100, 'api_limit_updated_at' => 1];

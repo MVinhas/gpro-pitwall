@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Every release is published as an annotated git tag of the same name.
 
+## [1.22.1] - 2026-12-08
+
+### Changed
+- Runs on PHP 8.6: `require.php` is now `>=8.6`, CI tests on 8.6, and the PHP security floor reported by admin
+  `/healthz` and `/debug` moves to 8.6.0. The host must be on PHP 8.6 before this release is uploaded.
+
+### Fixed
+- Session tests pass on PHP 8.6, whose `session.use_strict_mode` default is now on: they open their session under an
+  id that already exists, as a real request does.
+
 ## [1.22.0] - 2026-12-03
 
 ### Added
