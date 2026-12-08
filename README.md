@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/MVinhas/gpro-pitwall/actions/workflows/ci.yml/badge.svg)](https://github.com/MVinhas/gpro-pitwall/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/tag/MVinhas/gpro-pitwall?sort=semver&label=release&color=blue)](https://github.com/MVinhas/gpro-pitwall/tags)
-[![PHP 8.5](https://img.shields.io/badge/PHP-8.5-777BB4?logo=php&logoColor=white)](composer.json)
+[![PHP 8.6](https://img.shields.io/badge/PHP-8.6-777BB4?logo=php&logoColor=white)](composer.json)
 [![PHPStan level 8](https://img.shields.io/badge/PHPStan-level%208-4F5B93)](phpstan.neon)
 [![Coverage floor](https://img.shields.io/badge/coverage-%E2%89%A559%25%20CI--enforced-yellow)](.github/workflows/ci.yml)
 [![PSR-12](https://img.shields.io/badge/code%20style-PSR--12-blue)](https://www.php-fig.org/psr/psr-12/)
@@ -143,11 +143,11 @@ bin/probe_security.sh [--full] <url>   # post-deploy leak probe (must exit 0)
 
 ## Deployment
 
-Source of truth is GitHub; deployment is a manual file copy to any PHP 8.5 host. CI also builds the bundle as a workflow artifact on every push to `main` — build verification only, since it excludes the private runtime inputs.
+Source of truth is GitHub; deployment is a manual file copy to any PHP 8.6 host. CI also builds the bundle as a workflow artifact on every push to `main` — build verification only, since it excludes the private runtime inputs.
 
 1. `bin/build_release.sh --tar` → `dist/gpro-pitwall.tar.gz`, self-contained: `vendor/` installed without dev deps, compiled CSS, writable `var/` skeleton.
 2. Upload `dist/gpro-pitwall/*` to the domain's web root.
-3. On the host: **document root = `public/`** (the load-bearing setting — every sensitive file lives outside it), PHP 8.5, HTTPS on.
+3. On the host: **document root = `public/`** (the load-bearing setting — every sensitive file lives outside it), PHP 8.6, HTTPS on.
 4. Create `.env` on the server: `IS_DEV=false`, SMTP + reCAPTCHA credentials, and a **fresh** `APP_SECRET` — never reuse the dev key.
 5. Permissions:
    ```bash
@@ -166,7 +166,7 @@ Source of truth is GitHub; deployment is a manual file copy to any PHP 8.5 host.
 
 ## Tech stack
 
-- **PHP 8.5**, no framework — a custom front controller and a flat DI container in `bootstrap.php`; routes in `config/routes.php`.
+- **PHP 8.6**, no framework — a custom front controller and a flat DI container in `bootstrap.php`; routes in `config/routes.php`.
 - **Twig 3** templates; **Tailwind v4** compiled to a static asset (no CDN, no in-browser compile). Light and dark themes ship in one stylesheet: every design token is a CSS `light-dark()` pair switched by `color-scheme`, so System mode tracks the OS with zero JavaScript.
 - **SQLite** via PDO — emails and API tokens encrypted at rest (AES-256-GCM).
 - **PHPMailer 7** for SMTP; dev writes `.eml` files instead.
