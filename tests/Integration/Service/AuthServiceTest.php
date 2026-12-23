@@ -295,6 +295,30 @@ final class AuthServiceTest extends TestCase
         );
     }
 
+    /**
+     * Only a new email sends a message, so an unpadded answer for a registered
+     * one would come back measurably sooner and give it away.
+     */
+    public function testRegistrationTakesTheSameMinimumTimeWhetherOrNotTheEmailIsRegistered(): void
+    {
+        $this->makeVerifiedUser('erin');
+        $waits = [];
+        $auth = $this->authWith(
+            new ReCaptchaService(secretKey: '', isDev: true),
+            new \App\Support\ResponseFloor(60.0, static function (int $microseconds) use (&$waits): void {
+                $waits[] = $microseconds;
+            }),
+        );
+
+        $known = $auth->register('erin2', 'erin@example.invalid', '', '127.0.0.1');
+        $new = $auth->register('frank', 'frank@example.invalid', '', '127.0.0.1');
+
+        $this->assertSame(['success' => true, 'registration_id' => AuthService::DECOY_PENDING_REGISTRATION_ID], $known);
+        $this->assertTrue($new['success']);
+        $this->assertCount(2, $waits, 'both answers must be held to the floor');
+        $this->assertGreaterThan(50_000_000, min($waits));
+    }
+
     public function testDuplicateUsernameOfVerifiedAccountIsRejected(): void
     {
         $first = $this->auth->register('eve', 'eve1@example.invalid', '', '127.0.0.1');
@@ -518,6 +542,13 @@ final class AuthServiceTest extends TestCase
 
     private function authWithFailingCaptcha(): AuthService
     {
+        // Non-empty secret + not-dev → verify() rejects the empty token without
+        // ever reaching Google (token === '' short-circuits to false).
+        return $this->authWith(new ReCaptchaService(secretKey: 'x', isDev: false));
+    }
+
+    private function authWith(ReCaptchaService $captcha, ?\App\Support\ResponseFloor $floor = null): AuthService
+    {
         $appSecret = 'integration-test-secret-do-not-use-in-prod';
         $emailCrypto    = new EmailCrypto($appSecret);
         $apiTokenCrypto = new ApiTokenCrypto($appSecret);
@@ -526,9 +557,6 @@ final class AuthServiceTest extends TestCase
         $pendingRepo    = new \App\Repository\PendingRegistrationRepository($this->db, $emailCrypto);
         $cache          = new FilesystemCache($this->cacheDir);
         $limiter        = new RateLimiterService($cache);
-        // Non-empty secret + not-dev → verify() rejects the empty token without
-        // ever reaching Google (token === '' short-circuits to false).
-        $captcha        = new ReCaptchaService(secretKey: 'x', isDev: false);
         $mailer         = new EmailService([
             'host' => 'localhost', 'port' => 25,
             'from' => 'test@example.invalid', 'from_name' => 'GPRO Test',
@@ -544,6 +572,7 @@ final class AuthServiceTest extends TestCase
             $userRepo, $tokenRepo, $pendingRepo, $mailer, $limiter, $captcha,
             $emailCrypto, $appSecret, $persistentLogin,
             new \App\Service\SecurityLogger(static fn(string $l) => null),
+            registrationFloor: $floor,
         );
     }
 

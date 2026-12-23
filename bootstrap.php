@@ -410,6 +410,7 @@ $container['service.auth_service']  = new \App\Service\AuthService(
     Env::int('VERIFICATION_CODE_TTL_SECONDS', 600),
     Env::int('VERIFICATION_MAX_ATTEMPTS', 5),
     Env::int('MAX_CODES_PER_USER_PER_HOUR', 3),
+    new \App\Support\ResponseFloor(Env::float('REGISTRATION_MIN_SECONDS', 2.0)),
 );
 $container['service.data_mapper'] = new GproDataMapper();
 

@@ -12,9 +12,14 @@ class EmailService
     /** Quoted on the login and verify pages: it is where the username is written down. */
     public const string WELCOME_SUBJECT = 'Welcome to GPRO Pitwall!';
 
-    /** @param array<string, mixed> $config */
-    public function __construct(private readonly array $config)
-    {
+    /**
+     * @param array<string, mixed> $config
+     * @param (\Closure(): PHPMailer)|null $transport builds the mailer to configure; null for real SMTP
+     */
+    public function __construct(
+        private readonly array $config,
+        private readonly ?\Closure $transport = null,
+    ) {
         foreach (['host', 'port', 'from', 'from_name'] as $key) {
             if (!array_key_exists($key, $this->config)) {
                 throw new \InvalidArgumentException("Missing mail config key: {$key}");
@@ -123,7 +128,7 @@ HTML;
 
     private function createMailer(): PHPMailer
     {
-        $mail = new PHPMailer(true);
+        $mail = $this->transport === null ? new PHPMailer(true) : ($this->transport)();
         $mail->isSMTP();
         $mail->Host = $this->config['host'];
         $mail->Port = $this->config['port'];
@@ -185,12 +190,21 @@ HTML;
 
             $ok = $mail->send();
             $okStr = $ok ? 'true' : 'false';
-            error_log("[EmailService] handed off to {$to} (subject: {$subject}) — ok={$okStr}");
+            // Never the subject or the recipient: a verification subject holds the login code.
+            error_log("[EmailService] handed off, ok={$okStr}");
             return $ok;
         } catch (Exception $e) {
-            error_log("[EmailService] send failed to {$to}: " . $mail->ErrorInfo);
+            error_log('[EmailService] send failed: ' . self::withoutAddresses($mail->ErrorInfo, $to, $replyTo));
             return false;
         }
+    }
+
+    /** The mailer's reason with every address masked: an SMTP refusal quotes the recipient. */
+    private static function withoutAddresses(string $reason, string $to, ?string $replyTo): string
+    {
+        $known = str_ireplace(array_filter([$to, (string) $replyTo]), '[address]', $reason);
+
+        return preg_replace('/[^\s<>(),:;"]+@[^\s<>(),:;"]+/', '[address]', $known) ?? '[unreadable reason]';
     }
 
     /**

@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Every release is published as an annotated git tag of the same name.
 
+## [1.22.3] - 2026-12-23
+
+### Security
+- **Security:** The mail log no longer records the recipient or the subject. The subject of a verification email holds
+  the login code, so anyone able to read the PHP error log could sign in with it, and the addresses outlived an erased
+  account. A failed send still logs the mailer's reason, with every address masked. Logs written before this release
+  still hold both: delete them on the server.
+- **Security:** Registration answers take a minimum time (`REGISTRATION_MIN_SECONDS`, default 2), so how fast one
+  comes back no longer hints that the email already has an account.
+- **Security:** Twig 3.31.1 → 3.32.1 (constraint now `^3.32.1`), clearing four advisories published 2026-12-21 about the
+  `sandbox` and `autoescape` tags. Pitwall uses neither, but `composer audit` fails CI on any advisory.
+
 ## [1.22.2] - 2026-12-08
 
 ### Security
