@@ -8,6 +8,7 @@ use App\Repository\UserRepository;
 use App\Repository\TokenRepository;
 use App\Repository\PendingRegistrationRepository;
 use App\Security\EmailCrypto;
+use App\Support\ResponseFloor;
 use App\Support\UsernameRule;
 use DateTimeImmutable;
 use PDOException;
@@ -65,7 +66,8 @@ class AuthService
         private readonly SecurityLogger $securityLog,
         private readonly int $codeTtlSeconds = 600,
         private readonly int $maxAttempts = 5,
-        private readonly int $maxCodesPerUserPerHour = 3
+        private readonly int $maxCodesPerUserPerHour = 3,
+        private readonly ?ResponseFloor $registrationFloor = null,
     ) {
     }
 
@@ -113,6 +115,16 @@ class AuthService
             return ['success' => false, 'error' => 'Username is already taken.'];
         }
 
+        // Only a new email sends a message, and that takes long enough to notice:
+        // hold both answers to the same minimum so timing doesn't tell them apart.
+        $open = fn (): array => $this->openRegistration($username, $email, $ip);
+
+        return $this->registrationFloor === null ? $open() : $this->registrationFloor->run($open);
+    }
+
+    /** @return array{success: true, registration_id: int} */
+    private function openRegistration(string $username, string $email, string $ip): array
+    {
         // Never reveal whether an email already has an account. If it does,
         // return the exact shape of a successful registration (a pending id that
         // routes to /verify) but create nothing and send nothing — the decoy id
