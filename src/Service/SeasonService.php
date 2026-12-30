@@ -6,10 +6,11 @@ namespace App\Service;
 
 use App\Calibration\FuelCalibration;
 use App\Calibration\LedgerCategories;
+use App\Calibration\LedgerChain;
 use App\Calibration\WearCalibration;
 use App\Debrief\WeekendDiff;
-use App\Engineer\CtrPlanner;
 use App\Engineer\Money as Dollars;
+use App\Engineer\SeasonPlan;
 use App\Repository\EconomyLedgerRepository;
 use App\Repository\RaceHistoryRepository;
 use App\Repository\RaceTelemetryRepository;
@@ -27,7 +28,7 @@ use App\Support\Sparkline;
  * track rather than one per race.
  *
  * @phpstan-import-type Change from WeekendDiff
- * @phpstan-import-type Plan from CtrPlanner
+ * @phpstan-import-type Plan from SeasonPlan
  * @phpstan-type Result array{
  *     race: int, track_name: string, final_pos: int|null, points: int|null, dnf: bool,
  *     champ_pos: int|null, champ_pts: int|null
@@ -47,13 +48,11 @@ use App\Support\Sparkline;
  *     race: int, track: string, replaced: list<array{part: string, cost: string}>, replaced_none: string,
  *     running: string, income: string, balance: string, balance_note: string, tone: 'ink'|'amber'|'red'
  * }
- * @phpstan-type UpgradeRowView array{part: string, level: string, gain: string, price: string, net: string, fits: bool}
  * @phpstan-type BudgetView array{
  *     season: int, race: int, computed_at: string, plan: Plan,
  *     view: array{
- *         as_of: string, target: string, spend: array{value: string, tone: 'ink'|'amber'|'red'},
- *         rows: list<BudgetRowView>, partial: string, upgrades: list<UpgradeRowView>|null, upgrades_short: bool,
- *         upgrades_locked: bool
+ *         as_of: string, target: string, end: array{value: string, note: string, tone: 'ink'|'amber'|'red'},
+ *         rows: list<BudgetRowView>, partial: string
  *     }
  * }
  */
@@ -62,7 +61,7 @@ class SeasonService
     private const int SPARK_WIDTH = 240;
     private const int SPARK_HEIGHT = 40;
     private const array PLAN_KEYS = [
-        'ctr', 'mode', 'target', 'target_kind', 'cushion', 'season_start', 'envelope', 'shortfall', 'rows', 'partial',
+        'ctr', 'mode', 'target', 'target_kind', 'cushion', 'envelope', 'shortfall', 'end', 'tax', 'rows', 'partial',
     ];
 
     public function __construct(
@@ -150,7 +149,7 @@ class SeasonService
 
             $plan = self::checkedPlan($saved['plan']);
             $history = $saved['season'] === $season ? $rows : $this->history->forSeason($userId, $saved['season']);
-            $lastForecast = max(array_column($plan['rows'], 'race') ?: [0]);
+            $lastForecast = max(array_column($plan['rows'], 'race'));
             if (max(array_map(static fn (array $r): int => (int) $r['race'], $history) ?: [0]) >= $lastForecast) {
                 return [null, true];
             }
@@ -166,12 +165,9 @@ class SeasonService
                 'view' => [
                     'as_of' => $asOf,
                     'target' => $this->target($plan),
-                    'spend' => $this->spend($plan),
+                    'end' => $this->end($plan),
                     'rows' => $this->budgetRows($plan),
                     'partial' => implode(', ', $plan['partial']),
-                    'upgrades' => $this->upgradeRows($plan),
-                    'upgrades_short' => $plan['infeasible'] ?? false,
-                    'upgrades_locked' => ($plan['upgrades_locked'] ?? false) === true,
                 ],
             ], false];
         } catch (\Throwable $e) {
@@ -205,10 +201,7 @@ class SeasonService
     private function target(array $plan): string
     {
         return match ($plan['target_kind']) {
-            'start' => 'End above ' . Dollars::short($plan['target']),
             'reserve' => 'End above ' . Dollars::short($plan['target']) . ' (half your season start)',
-            'start_out_of_reach' => 'Keep one race of costs in hand (your '
-                . Dollars::short($plan['season_start'] ?? $plan['target']) . ' start is out of reach)',
             'reserve_out_of_reach' => 'Keep one race of costs in hand (half your season start is out of reach)',
             default => 'Keep one race of costs in hand',
         };
@@ -217,18 +210,17 @@ class SeasonService
     /**
      * @param Plan $plan
      *
-     * @return array{value: string, tone: 'ink'|'amber'|'red'}
+     * @return array{value: string, note: string, tone: 'ink'|'amber'|'red'}
      */
-    private function spend(array $plan): array
+    private function end(array $plan): array
     {
-        return match (true) {
-            $plan['mode'] === 'short' => [
-                'value' => 'Over budget by ' . Dollars::short($plan['shortfall'] ?? 0),
-                'tone' => 'red',
-            ],
-            $plan['envelope'] <= 0 => ['value' => 'Nothing to spare', 'tone' => 'amber'],
-            default => ['value' => Dollars::short($plan['envelope']), 'tone' => 'ink'],
-        };
+        return $plan['mode'] === 'short'
+            ? ['value' => 'Over budget by ' . Dollars::short($plan['shortfall'] ?? 0), 'note' => '', 'tone' => 'red']
+            : [
+                'value' => 'About ' . Dollars::short($plan['end']),
+                'note' => $plan['tax'] > 0 ? 'after ' . Dollars::short($plan['tax']) . ' of season-end tax' : '',
+                'tone' => 'ink',
+            ];
     }
 
     /**
@@ -251,15 +243,14 @@ class SeasonService
             $rows[] = [
                 'race' => $row['race'],
                 'track' => $row['track_name'] ?? '—',
-                'replaced' => $row['wear_known'] ? array_map(
-                    static fn (array $s): array => ['part' => $s['part'], 'cost' => Dollars::short($s['cost'])],
+                'replaced' => array_map(
+                    static fn (array $s): array => [
+                        'part' => $s['part'] . ' L' . $s['level'],
+                        'cost' => $s['cost'] > 0 ? Dollars::short($s['cost']) : 'free',
+                    ],
                     $row['replaced'],
-                ) : [],
-                'replaced_none' => match (true) {
-                    !$row['wear_known'] => 'wear unknown',
-                    $row['replaced'] === [] => '—',
-                    default => '',
-                },
+                ),
+                'replaced_none' => '—',
                 'running' => Dollars::short($row['running']),
                 'income' => Dollars::short($row['income']),
                 'balance' => Dollars::short($row['balance']),
@@ -269,62 +260,6 @@ class SeasonService
         }
 
         return $rows;
-    }
-
-    /**
-     * Null for a plan saved before the ranking existed, or whose ranking has a malformed row (that costs only
-     * the Upgrades card, never the budget); an empty list is a ranking that found nothing worth buying.
-     *
-     * @param Plan $plan
-     *
-     * @return list<UpgradeRowView>|null
-     */
-    private function upgradeRows(array $plan): ?array
-    {
-        if (!isset($plan['upgrades'])) {
-            return null;
-        }
-
-        try {
-            if (!self::isRanking($plan['upgrades'])) {
-                throw new \UnexpectedValueException('Saved upgrade ranking has an unexpected row.');
-            }
-
-            return array_map(static fn (array $u): array => [
-                'part' => $u['part'],
-                'level' => 'L' . $u['from'] . ' → L' . $u['to'],
-                'gain' => number_format($u['gain'], 1),
-                'price' => Dollars::short($u['price']),
-                'net' => $u['net_cost'] > 0 ? Dollars::short($u['net_cost']) : 'no extra cost',
-                'fits' => $u['affordable'],
-            ], $plan['upgrades']);
-        } catch (\Throwable $e) {
-            error_log('[Season] ' . $e::class);
-
-            return null;
-        }
-    }
-
-    private static function isRanking(mixed $rows): bool
-    {
-        if (!is_array($rows)) {
-            return false;
-        }
-        foreach ($rows as $u) {
-            $ok = is_array($u)
-                && is_string($u['part'] ?? null)
-                && is_int($u['from'] ?? null)
-                && is_int($u['to'] ?? null)
-                && is_int($u['price'] ?? null)
-                && is_int($u['net_cost'] ?? null)
-                && (is_int($u['gain'] ?? null) || is_float($u['gain'] ?? null))
-                && is_bool($u['affordable'] ?? null);
-            if (!$ok) {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     /**
@@ -361,17 +296,19 @@ class SeasonService
     }
 
     /**
-     * Cash after a race is the balance on its last ledger line.
+     * Cash after a race is where its ledger lines end, or the last one read when a line is missing.
      *
      * @return Money
      */
     private function money(int $userId, int $season): array
     {
         $balance = [];
+        $lines = [];
         $totals = [];
         foreach ($this->ledger->forSeason($userId, $season) as $row) {
             $race = (int) $row['race'];
             $balance[$race] = $this->intOrNull($row['balance_after'] ?? null);
+            $lines[$race][] = $row;
 
             $amount = (int) ($row['amount'] ?? 0);
             $category = LedgerCategories::categorise((string) ($row['description'] ?? ''));
@@ -382,6 +319,11 @@ class SeasonService
                 $totals[$category]['costs'] -= $amount;
             }
         }
+
+        $balance = array_replace($balance, array_filter(
+            array_map(static fn (array $race): ?int => LedgerChain::of($race)->end, $lines),
+            static fn (?int $end): bool => $end !== null,
+        ));
 
         $cash = [];
         foreach ($balance as $race => $value) {

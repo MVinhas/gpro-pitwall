@@ -1,7 +1,7 @@
 {
     "name": "mvinhas/gpro-pitwall",
     "description": "Race-weekend cockpit for GPRO managers — strategy, wear, training, recruitment.",
-    "version": "1.22.3",
+    "version": "1.22.4",
     "homepage": "https://gpro-pitwall.com",
     "type": "project",
     "license": "proprietary",
@@ -19,7 +19,7 @@
         "ext-mbstring": "*",
         "ext-pdo": "*",
         "ext-sqlite3": "*",
-        "phpmailer/phpmailer": "^7.4",
+        "phpmailer/phpmailer": "^7.5.1",
         "twig/twig": "^3.32.1"
     },
     "require-dev": {

@@ -6,7 +6,6 @@ namespace App\Tests\Unit\Engineer;
 
 use App\Engineer\GroupStanding;
 use App\Engineer\SeasonObjective;
-use App\Engineer\StrengthFloor;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 
@@ -190,16 +189,14 @@ final class GroupStandingTest extends TestCase
         $car = GroupStanding::car(self::moneyLevels(7, 0), ['IDM' => 7]);
 
         $this->assertSame(['level' => 8, 'rank' => 1, 'of' => 37], $car);
-        $this->assertTrue(StrengthFloor::fromGroup($car)->topThree());
     }
 
-    public function testCarRankThreeIsFourthAndNotTopThree(): void
+    public function testCarRankThreeIsFourth(): void
     {
         $car = GroupStanding::car(self::moneyLevels(7, 3), ['IDM' => 7]);
 
         $this->assertNotNull($car);
         $this->assertSame(4, $car['rank']);
-        $this->assertFalse(StrengthFloor::fromGroup($car)->topThree());
     }
 
     public function testLevelIsOneBased(): void

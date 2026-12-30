@@ -81,16 +81,24 @@ final class SeasonObjectiveTest extends TestCase
         self::assertSame(0, $proposal['numbers']['gap']);
     }
 
-    public function testGapWithinTwoPointsPerRaceProposesPromote(): void
+    public function testAGapOfHalfAPointPerRaceLeftProposesPromote(): void
+    {
+        $close = SeasonObjective::propose($this->row(9, 5, 33, $this->group([5 => 33] + $this->ladder())), 9, self::UNKNOWN_OUTLOOK, 1_000_000, null, false);
+
+        self::assertSame(SeasonObjective::PROMOTE, $close['objective']);
+        self::assertSame(4, $close['numbers']['gap']);
+        self::assertSame(9, $close['numbers']['races_left']);
+    }
+
+    public function testAWiderGapProposesStay(): void
     {
         $proposal = SeasonObjective::propose($this->row(9, 5, 31, $this->group($this->ladder())), 9, self::UNKNOWN_OUTLOOK, 1_000_000, null, false);
 
-        self::assertSame(SeasonObjective::PROMOTE, $proposal['objective']);
+        self::assertSame(SeasonObjective::STAY, $proposal['objective']);
         self::assertSame(5, $proposal['numbers']['pos']);
         self::assertSame(31, $proposal['numbers']['pts']);
         self::assertSame(3, $proposal['numbers']['line_pos']);
         self::assertSame(6, $proposal['numbers']['gap']);
-        self::assertSame(9, $proposal['numbers']['races_left']);
         self::assertSame(90, $proposal['numbers']['points_on_offer']);
         self::assertContains('6 pts behind P3 with 9 races left (90 on offer)', $proposal['reasons']);
     }
@@ -233,7 +241,16 @@ final class SeasonObjectiveTest extends TestCase
         self::assertSame(2, $proposal['numbers']['pos']);
         self::assertSame(40, $proposal['numbers']['pts']);
         self::assertSame(10, $proposal['numbers']['gap']);
-        self::assertSame(SeasonObjective::PROMOTE, $proposal['objective']);
+        self::assertSame(SeasonObjective::STAY, $proposal['objective']);
+    }
+
+    public function testNearRelegationStartsThreePlacesAboveTheZone(): void
+    {
+        self::assertFalse(SeasonObjective::nearRelegation(27, 31));
+        self::assertTrue(SeasonObjective::nearRelegation(28, 31));
+        self::assertTrue(SeasonObjective::nearRelegation(33, 31));
+        self::assertFalse(SeasonObjective::nearRelegation(null, 31));
+        self::assertFalse(SeasonObjective::nearRelegation(28, null));
     }
 
     public function testOwnRowMissingFallsBackToColumnsThenUnknown(): void

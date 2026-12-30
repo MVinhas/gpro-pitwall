@@ -39,6 +39,18 @@ final class RaceSettings
         return self::clamp(self::remembered($session, $name) ?? 0, $max);
     }
 
+    /**
+     * @param array<mixed>|null $session
+     * @param-out array<mixed> $session
+     */
+    public static function forget(?array &$session, string $name): void
+    {
+        $session ??= [];
+        if (is_array($session[self::KEY] ?? null)) {
+            unset($session[self::KEY][$name]);
+        }
+    }
+
     /** @param array<mixed>|null $session */
     public static function remembered(?array $session, string $name): ?int
     {

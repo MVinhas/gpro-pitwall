@@ -4,9 +4,6 @@ declare(strict_types=1);
 
 namespace App\Service;
 
-use App\Engineer\SwapLevelPicker;
-use App\Engineer\SwapSeason;
-
 /**
  * Turns GPRO's per-part `*Options` arrays (from the GetCar payload) into a
  * short, decidable plan for each part the wear advisor has flagged.
@@ -48,13 +45,13 @@ use App\Engineer\SwapSeason;
  * recommendation stays within one level of the current part; higher levels
  * are listed but never pre-selected.
  *
- * Given a season, the `SwapLevelPicker` chooses instead — judged over the rest
- * of the season rather than this race — from the options that survived the
- * filters above, so a free downgrade is only ever picked if it finishes the
- * next race. Its choice moves to `options[0]`; the rest keep their track-fit
- * order. When it finds nothing, the track-fit ranking stands.
+ * Given the season plan's picks, they are the recommendation instead: the plan
+ * weighs every level over the rest of the season, not this race alone. Its
+ * choice moves to `options[0]`, and is listed even when it lies further down
+ * than the levels above; the rest keep their track-fit order. A part without a
+ * pick keeps the track-fit ranking.
  *
- * @phpstan-import-type Pick from SwapLevelPicker
+ * @phpstan-type Pick array{level: int, kind: string, cost: int}
  * @phpstan-type Pha array{power: float, handling: float, acceleration: float}
  * @phpstan-type SwapOption array{
  *     level: int,
@@ -100,13 +97,11 @@ final class PartSwapAdvisorService
         private readonly CarWearService $carWear,
         private readonly PhaMatchService $pha,
         private readonly PartUpgradeAdvisorService $upgrade,
-        private readonly ?SwapLevelPicker $picker = null,
     ) {
     }
 
     /**
-     * Parts are judged most worn first. Under a season, each pick's net cost is committed before the next
-     * part is judged, so the picks are affordable together.
+     * Parts are judged most worn first.
      *
      * @param list<array{part: string, level: int, start: int, est: float, end: float}> $flaggedParts
      * @param array<string, mixed> $carData full GetCar payload (with *Options arrays)
@@ -124,16 +119,15 @@ final class PartSwapAdvisorService
      *     so it is charged on every option — including the survivability filter, which
      *     would otherwise green-light a part that dies before the flag. Testing wear is
      *     independent of part level, so the same flat figure applies to every option.
-     * @param SwapSeason|null $season when given (and a picker is wired), the season-long
-     *     pick is the recommendation instead of the track-fit leader
+     * @param array<string, Pick>|null $picks what the season plan does with each part; null without a plan
+     * @param string $why what the plan aims for, in words
      * @return array<string, array{
      *     current: array{
      *         level: int, start: int, end: float, fit: float, match: string, pha: Pha
      *     },
      *     options: list<SwapOption>,
      *     season: bool,
-     *     season_reason: ?string,
-     *     season_pick: ?Pick
+     *     season_reason: ?string
      * }>
      */
     public function advise(
@@ -147,7 +141,8 @@ final class PartSwapAdvisorService
         array $groupCarLevels,
         int $cash,
         array $trainingWear = [],
-        ?SwapSeason $season = null,
+        ?array $picks = null,
+        string $why = '',
     ): array {
         $driverFactor = $this->carWear->driverFactor($driver);
         $band = $this->operatingBand($groupCarLevels);
@@ -189,28 +184,15 @@ final class PartSwapAdvisorService
                 $cash,
                 $band,
                 $trainingWear[$part] ?? 0.0,
+                $picks[$part] ?? null,
             );
 
             $options = $this->flagChoices($this->rank($options));
 
-            $pick = $season !== null && $this->picker !== null && $options !== []
-                ? $this->picker->pick(
-                    $season,
-                    $part,
-                    $flagged['level'],
-                    array_map(static fn(array $o): array => [
-                        'level'   => $o['level'],
-                        'cost'    => $o['cost'],
-                        'is_free' => $o['is_free'],
-                        'start'   => $o['start'],
-                        'fit'     => $o['fit'],
-                    ], $options),
-                    $this->paidPrices($rawOptions),
-                )
-                : null;
-            if ($pick !== null) {
-                $options = $this->withPick($options, $pick['level'], 'season');
-                $season = $season->committing(max(0, $pick['net_cost']));
+            $pick = $picks[$part]['level'] ?? null;
+            $planned = $pick !== null && in_array($pick, array_column($options, 'level'), true);
+            if ($planned) {
+                $options = $this->withPick($options, $pick, 'season');
             }
 
             $out[$part] = [
@@ -223,13 +205,12 @@ final class PartSwapAdvisorService
                     'pha'   => $currentPha,
                 ],
                 'options' => $options,
-                'season'        => $pick !== null,
+                'season'        => $planned,
                 'season_reason' => match (true) {
-                    $pick !== null => SwapLevelPicker::REASONS[$pick['reason']],
-                    $season !== null && $this->picker !== null => 'No season pick for this part: ranked for this race',
+                    $planned => $why,
+                    $picks !== null => 'No season pick for this part: ranked for this race',
                     default => null,
                 },
-                'season_pick'   => $pick,
             ];
         }
 
@@ -302,6 +283,7 @@ final class PartSwapAdvisorService
      * @param array{power: int|float, handling: int|float, acceleration: int|float} $track
      * @param Pha $currentPha
      * @param array{min: ?int, max: ?int} $band
+     * @param ?Pick $planned
      * @return list<SwapOption>
      */
     private function optionsForPart(
@@ -317,6 +299,7 @@ final class PartSwapAdvisorService
         int $cash,
         array $band,
         float $trainingWear,
+        ?array $planned,
     ): array {
         /** @var array<int, array{is_free: bool, level: int, cost: int, start: float, end: float}> $bestByLevel */
         $bestByLevel = [];
@@ -331,7 +314,12 @@ final class PartSwapAdvisorService
             }
 
             $level = (int) ($opt['newLvl'] ?? 0);
-            if (!$this->levelReachable($level, $currentLevel, $band)) {
+            if ($level === ($planned['level'] ?? null)) {
+                // The plan chose between the free spare and a new part at this level; the other would not do.
+                if (($action < 0) !== ($planned['kind'] === 'free_downgrade')) {
+                    continue;
+                }
+            } elseif (!$this->levelReachable($level, $currentLevel, $band)) {
                 continue;
             }
 
@@ -391,30 +379,6 @@ final class PartSwapAdvisorService
         }
 
         return $options;
-    }
-
-    /**
-     * Cheapest paid (positive-action) price per level across everything GPRO
-     * offers: what a future replacement at that level would cost.
-     *
-     * @param array<int, array<string, mixed>> $rawOptions
-     * @return array<int, int>
-     */
-    private function paidPrices(array $rawOptions): array
-    {
-        $prices = [];
-        foreach ($rawOptions as $opt) {
-            if (($opt['disabled'] ?? '') === 'true' || (int) ($opt['value']['value'] ?? 0) <= 0) {
-                continue;
-            }
-            $level = (int) ($opt['newLvl'] ?? 0);
-            $cost  = (int) ($opt['value']['cost'] ?? 0);
-            if (!isset($prices[$level]) || $cost < $prices[$level]) {
-                $prices[$level] = $cost;
-            }
-        }
-
-        return $prices;
     }
 
     /**

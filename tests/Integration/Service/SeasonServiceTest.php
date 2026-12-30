@@ -152,20 +152,42 @@ final class SeasonServiceTest extends TestCase
     private function plan(array $overrides = []): array
     {
         return array_merge([
-            'v' => 2, 'ctr' => 41, 'mode' => 'nurse', 'safety' => 41,
-            'swaps' => [], 'refused_swap_cost' => null,
-            'target' => 4_000_000, 'target_kind' => 'start', 'cushion' => 300_000, 'season_start' => 4_000_000,
-            'envelope' => 1_200_000, 'shortfall' => null,
+            'v' => 3, 'ctr' => 41, 'mode' => 'fits',
+            'target' => 4_000_000, 'target_kind' => 'reserve', 'cushion' => 300_000, 'season_start' => 8_000_000,
+            'envelope' => 420_000, 'shortfall' => null, 'upgrades' => 180_000, 'end' => 4_420_000, 'tax' => 0,
             'rows' => [
                 [
                     'race' => 9, 'track_name' => 'Testring',
-                    'replaced' => [['part' => 'Engine', 'cost' => 180_000]],
+                    'replaced' => [
+                        ['part' => 'Engine', 'cost' => 180_000, 'level' => 5, 'kind' => 'upgrade'],
+                        ['part' => 'Brakes', 'cost' => 0, 'level' => 3, 'kind' => 'free_downgrade'],
+                    ],
                     'repairs' => 180_000, 'running' => 300_000, 'income' => 900_000, 'balance' => 4_420_000,
                     'wear_known' => true,
                 ],
             ],
-            'partial' => [], 'race' => 9,
+            'partial' => [], 'race' => 9, 'objectives' => [9 => 'promote'],
         ], $overrides);
+    }
+
+    /** GPRO words its dates ("Yesterday at 21:49:13"), so their order says nothing: the balances do. */
+    public function testCashAfterARaceIsWhereItsBalancesEnd(): void
+    {
+        $this->race(1);
+        $this->race(2);
+        $yesterday = '<strong class="orange">Yesterday</strong> at 21:49:13';
+        $this->line('Tyre supplier costs (Pipirelli)', -250_000, $yesterday, 42_911_472, 2);
+        $this->line('Sponsor money', 0, $yesterday, 43_161_472, 2);
+        $this->line('Race 2 finish position (24)', 8_420_513, $yesterday, 43_161_472, 2);
+        $this->line('Qualify 1 lap costs', -159_580, 'Dec 23rd 2026, 10:12:44', 34_740_959, 2);
+        // Broken: a line is missing between these two, so the last one read stands.
+        $this->line('Practice lap costs', -50_000, 'Dec 11th 2026, 10:00:00', 20_000_000, 1);
+        $this->line('Sponsor money', 500_000, 'Dec 11th 2026, 21:00:00', 28_000_000, 1);
+
+        $this->assertSame(
+            [['race' => 1, 'cash' => 28_000_000], ['race' => 2, 'cash' => 42_911_472]],
+            $this->service->build(1, 107)['money']['cash'],
+        );
     }
 
     public function testBudgetForTheLatestSeason(): void
@@ -178,129 +200,15 @@ final class SeasonServiceTest extends TestCase
         $this->assertNotNull($budget);
         $this->assertSame(9, $budget['race']);
         $this->assertSame(41, $budget['plan']['ctr']);
-        $this->assertSame('End above $4M', $budget['view']['target']);
-        $this->assertSame('$1.2M', $budget['view']['spend']['value']);
-        $this->assertSame('ink', $budget['view']['spend']['tone']);
+        $this->assertSame('End above $4M (half your season start)', $budget['view']['target']);
+        $this->assertSame(['value' => 'About $4.4M', 'note' => '', 'tone' => 'ink'], $budget['view']['end']);
         $this->assertSame('As of race 9', $budget['view']['as_of']);
-        $this->assertSame([['part' => 'Engine', 'cost' => '$180k']], $budget['view']['rows'][0]['replaced']);
-        $this->assertSame('', $budget['view']['rows'][0]['replaced_none']);
+        $this->assertSame(
+            [['part' => 'Engine L5', 'cost' => '$180k'], ['part' => 'Brakes L3', 'cost' => 'free']],
+            $budget['view']['rows'][0]['replaced'],
+        );
         $this->assertSame('$4.4M', $budget['view']['rows'][0]['balance']);
         $this->assertSame('', $budget['view']['rows'][0]['balance_note']);
-    }
-
-    public function testUpgradesViewFormatsRows(): void
-    {
-        $this->race(1);
-        $this->budgets->save(1, 107, 9, $this->plan(['upgrades' => [
-            ['part' => 'Engine', 'from' => 4, 'to' => 5, 'price' => 1_250_000, 'net_cost' => 1_480_000, 'gain' => 3.46, 'affordable' => true],
-            ['part' => 'Front wing', 'from' => 2, 'to' => 3, 'price' => 90_000, 'net_cost' => 0, 'gain' => 0.5, 'affordable' => false],
-            ['part' => 'Brakes', 'from' => 3, 'to' => 4, 'price' => 400_000, 'net_cost' => -20_000, 'gain' => 1.0, 'affordable' => true],
-        ]]));
-
-        $upgrades = $this->service->build(1, null)['budget']['view']['upgrades'] ?? null;
-
-        $this->assertSame([
-            ['part' => 'Engine', 'level' => 'L4 → L5', 'gain' => '3.5', 'price' => '$1.3M', 'net' => '$1.5M', 'fits' => true],
-            ['part' => 'Front wing', 'level' => 'L2 → L3', 'gain' => '0.5', 'price' => '$90k', 'net' => 'no extra cost', 'fits' => false],
-            ['part' => 'Brakes', 'level' => 'L3 → L4', 'gain' => '1.0', 'price' => '$400k', 'net' => 'no extra cost', 'fits' => true],
-        ], $upgrades);
-    }
-
-    public function testOldPlanWithoutUpgradesHidesTheCard(): void
-    {
-        $this->race(1);
-        $this->budgets->save(1, 107, 9, $this->plan());
-
-        $budget = $this->service->build(1, null)['budget'];
-
-        $this->assertNotNull($budget);
-        $this->assertArrayHasKey('upgrades', $budget['view']);
-        $this->assertNull($budget['view']['upgrades']);
-    }
-
-    public function testALockedPlanMarksTheUpgradesLocked(): void
-    {
-        $this->race(1);
-        $this->budgets->save(1, 107, 9, $this->plan(['upgrades_locked' => true]));
-
-        $view = $this->service->build(1, null)['budget']['view'] ?? [];
-
-        $this->assertTrue($view['upgrades_locked'] ?? null);
-        $this->assertArrayHasKey('upgrades', $view);
-        $this->assertNull($view['upgrades']);
-    }
-
-    public function testAPlanSavedWithoutTheFlagIsNotLocked(): void
-    {
-        $this->race(1);
-        $this->budgets->save(1, 107, 9, $this->plan());
-
-        $view = $this->service->build(1, null)['budget']['view'] ?? [];
-
-        $this->assertFalse($view['upgrades_locked'] ?? null);
-        $this->assertArrayHasKey('upgrades', $view);
-        $this->assertNull($view['upgrades']);
-    }
-
-    public function testEmptyRankingShowsTheEmptyState(): void
-    {
-        $this->race(1);
-        $this->budgets->save(1, 107, 9, $this->plan(['upgrades' => []]));
-
-        $this->assertSame([], $this->service->build(1, null)['budget']['view']['upgrades'] ?? null);
-        $this->assertFalse($this->service->build(1, null)['budget']['view']['upgrades_short'] ?? null);
-    }
-
-    public function testAnInfeasiblePlanMarksTheRankingShort(): void
-    {
-        $this->race(1);
-        $this->budgets->save(1, 107, 9, $this->plan(['upgrades' => [], 'infeasible' => true]));
-
-        $this->assertTrue($this->service->build(1, null)['budget']['view']['upgrades_short'] ?? null);
-    }
-
-    public function testAMalformedUpgradeRowHidesOnlyTheUpgradesCard(): void
-    {
-        $this->race(1);
-        $this->budgets->save(1, 107, 9, $this->plan(['upgrades' => [
-            ['part' => 'Engine', 'from' => 4, 'to' => 5, 'price' => 1_250_000, 'gain' => 3.46, 'affordable' => true],
-        ]]));
-        $log = tempnam(sys_get_temp_dir(), 'season-log');
-        $this->assertIsString($log);
-        $previous = ini_set('error_log', $log);
-
-        try {
-            $budget = $this->service->build(1, null)['budget'];
-        } finally {
-            ini_set('error_log', (string) $previous);
-        }
-
-        $logged = (string) file_get_contents($log);
-        unlink($log);
-        $this->assertNotNull($budget);
-        $this->assertSame('$1.2M', $budget['view']['spend']['value']);
-        $this->assertNull($budget['view']['upgrades']);
-        $this->assertMatchesRegularExpression('/\[Season\] [A-Za-z\\\\]+$/m', $logged);
-        $this->assertStringNotContainsString('Engine', $logged);
-    }
-
-    public function testANonListRankingHidesOnlyTheUpgradesCard(): void
-    {
-        $this->race(1);
-        $this->budgets->save(1, 107, 9, $this->plan(['upgrades' => 'Engine']));
-        $log = tempnam(sys_get_temp_dir(), 'season-log');
-        $this->assertIsString($log);
-        $previous = ini_set('error_log', $log);
-
-        try {
-            $budget = $this->service->build(1, null)['budget'];
-        } finally {
-            ini_set('error_log', (string) $previous);
-        }
-
-        unlink($log);
-        $this->assertNotNull($budget);
-        $this->assertNull($budget['view']['upgrades']);
     }
 
     public function testBudgetOnlyForTheLatestSeason(): void
@@ -334,14 +242,15 @@ final class SeasonServiceTest extends TestCase
         $this->assertNull($this->service->build(1, null)['budget']);
     }
 
-    public function testASpareOfZeroReadsNothingToSpareInAmber(): void
+    public function testTheTaxTakenAtTheEndIsSaid(): void
     {
         $this->race(1);
-        $this->budgets->save(1, 107, 9, $this->plan(['envelope' => 0]));
+        $this->budgets->save(1, 107, 9, $this->plan(['end' => 56_700_000, 'tax' => 2_200_000]));
 
-        $spend = $this->service->build(1, null)['budget']['view']['spend'] ?? null;
-
-        $this->assertSame(['value' => 'Nothing to spare', 'tone' => 'amber'], $spend);
+        $this->assertSame(
+            ['value' => 'About $56.7M', 'note' => 'after $2.2M of season-end tax', 'tone' => 'ink'],
+            $this->service->build(1, null)['budget']['view']['end'] ?? null,
+        );
     }
 
     public function testAShortModeReadsOverBudgetInRed(): void
@@ -349,12 +258,12 @@ final class SeasonServiceTest extends TestCase
         $this->race(1);
         $this->budgets->save(1, 107, 9, $this->plan(['mode' => 'short', 'envelope' => 0, 'shortfall' => 250_000]));
 
-        $spend = $this->service->build(1, null)['budget']['view']['spend'] ?? null;
+        $end = $this->service->build(1, null)['budget']['view']['end'] ?? null;
 
-        $this->assertSame(['value' => 'Over budget by $250k', 'tone' => 'red'], $spend);
+        $this->assertSame(['value' => 'Over budget by $250k', 'note' => '', 'tone' => 'red'], $end);
     }
 
-    public function testTheTargetReadsOneRaceOfCostsUnlessItIsTheStart(): void
+    public function testTheTargetReadsOneRaceOfCostsUnderStay(): void
     {
         $this->race(1);
         $this->budgets->save(1, 107, 9, $this->plan(['target_kind' => 'cushion']));
@@ -372,7 +281,7 @@ final class SeasonServiceTest extends TestCase
             'race' => $race, 'track_name' => null, 'replaced' => [], 'repairs' => 0,
             'running' => 300_000, 'income' => 900_000, 'balance' => $balance, 'wear_known' => false,
         ];
-        // Mid-season rows keep the $300k cushion; only the last must end above the $4M start.
+        // Mid-season rows keep the $300k cushion; only the last must end above the $4M reserve.
         $this->budgets->save(1, 107, 9, $this->plan(['rows' => [
             $row(9, 3_000_000), $row(10, 200_000), $row(11, -50_000), $row(12, 3_900_000),
         ]]));
@@ -386,7 +295,7 @@ final class SeasonServiceTest extends TestCase
         $this->assertSame('-$50k', $rows[2]['balance']);
         $this->assertSame('—', $rows[0]['track']);
         $this->assertSame([], $rows[0]['replaced']);
-        $this->assertSame('wear unknown', $rows[0]['replaced_none']);
+        $this->assertSame('—', $rows[0]['replaced_none']);
     }
 
     public function testNoReplacementReadsADash(): void
@@ -401,17 +310,6 @@ final class SeasonServiceTest extends TestCase
 
         $this->assertSame([], $row['replaced'] ?? null);
         $this->assertSame('—', $row['replaced_none'] ?? null);
-    }
-
-    public function testAStartOutOfReachIsNamedInTheTarget(): void
-    {
-        $this->race(1);
-        $this->budgets->save(1, 107, 9, $this->plan(['target_kind' => 'start_out_of_reach', 'target' => 300_000]));
-
-        $this->assertSame(
-            'Keep one race of costs in hand (your $4M start is out of reach)',
-            $this->service->build(1, null)['budget']['view']['target'] ?? null,
-        );
     }
 
     public function testAPromoteReserveOutOfReachIsNamedInTheTarget(): void
@@ -493,7 +391,7 @@ final class SeasonServiceTest extends TestCase
     public function testASavedPlanMissingKeysIsLoggedByClassAndGivesNull(): void
     {
         $this->race(1);
-        $this->budgets->save(1, 107, 9, ['v' => 2]);
+        $this->budgets->save(1, 107, 9, ['v' => 3]);
         $log = tempnam(sys_get_temp_dir(), 'season-log');
         $this->assertIsString($log);
         $previous = ini_set('error_log', $log);

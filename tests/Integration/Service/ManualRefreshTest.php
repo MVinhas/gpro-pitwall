@@ -23,10 +23,6 @@ use App\Controller\TestingController;
 use App\Database\DatabaseSeeder;
 use App\Engineer\BoostPlanner;
 use App\Engineer\CtrCeiling;
-use App\Engineer\CtrPlanner;
-use App\Engineer\SeasonBudget;
-use App\Engineer\SwapLevelPicker;
-use App\Engineer\UpgradeRanker;
 use App\Http\Request;
 use App\Repository\ApiArchiveRepository;
 use App\Repository\DivisionMetadataRepository;
@@ -66,8 +62,8 @@ use App\Service\PhaMatchService;
 use App\Service\PilotCalculatorService;
 use App\Service\RaceEngineerService;
 use App\Service\RaceHistoryService;
-use App\Service\RaceReplayService;
 use App\Service\RaceIntelligenceService;
+use App\Service\RaceReplayService;
 use App\Service\RaceTelemetryService;
 use App\Service\RaceWeatherService;
 use App\Service\RaceWeekendService;
@@ -84,6 +80,7 @@ use App\Service\TrainingAdvisorService;
 use App\Service\TrainingService;
 use App\Service\TrainingWearProjectionService;
 use App\Service\WearAdvisorService;
+use App\Service\WeekendPlanner;
 use App\Support\DeferredRender;
 use App\Support\RaceWindow;
 use App\Support\SyncState;
@@ -585,12 +582,7 @@ final class ManualRefreshTest extends TestCase
             new EarlyQualifyingBonusService(RaceWindow::parseDays('2,5')),
             $carWear,
             $wearAdvisor,
-            new PartSwapAdvisorService(
-                $carWear,
-                $pha,
-                new PartUpgradeAdvisorService($pha, []),
-                new SwapLevelPicker(new SeasonBudget($carWear), []),
-            ),
+            new PartSwapAdvisorService($carWear, $pha, new PartUpgradeAdvisorService($pha, [])),
             new TestingProjectionService([], 0.5),
             new SponsorAdvisorService(),
             new TestingTargetsService(),
@@ -612,20 +604,14 @@ final class ManualRefreshTest extends TestCase
                 $tracks,
                 $carWear,
                 $carWearPlanner,
-                new CtrPlanner($ctrCeiling, new SeasonBudget($carWear)),
+                new WeekendPlanner($carWear, $cache, []),
+                $raceHistory,
                 $seasonBudgets,
                 $ctrCeiling,
                 $risk,
                 new BoostFuelService(),
-                new BoostPlanner($carWear, new SeasonBudget($carWear)),
+                new BoostPlanner($carWear),
                 $fuel,
-                new UpgradeRanker(new SeasonBudget($carWear), []),
-                new PartSwapAdvisorService(
-                    $carWear,
-                    $pha,
-                    new PartUpgradeAdvisorService($pha, []),
-                    new SwapLevelPicker(new SeasonBudget($carWear), []),
-                ),
                 $telemetryRepo,
                 $idealPilot,
                 new CtrModelService($telemetryRepo, $raceHistory, $cache),

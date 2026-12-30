@@ -7,7 +7,7 @@ namespace App\Engineer;
 use App\Support\TrackName;
 
 /**
- * @phpstan-import-type Plan from CtrPlanner
+ * @phpstan-import-type Plan from SeasonPlan
  * @phpstan-type TrackConditions array{
  *   tracks: array<string, array{races: int, wet: float, temp_races: int, temp: ?float}>,
  *   all: array{races: int, wet: ?float, temp: ?float}
@@ -94,7 +94,7 @@ final readonly class TyreSupplierAdvisor
      *
      * @param list<array<string, mixed>> $suppliers the feed's suppliers
      * @param list<RaceConditions> $races
-     * @param Plan|null $plan only rows[].balance, cushion and target are read
+     * @param Plan|null $plan only rows[].balance, rows[].replaced, cushion and target are read
      * @return TyreAdvice|null
      */
     public static function advise(
@@ -360,20 +360,23 @@ final readonly class TyreSupplierAdvisor
 
     /**
      * Whether the plan's race-by-race balances survive paying this supplier's price over the current one, from
-     * the first race on: the plan is not rebuilt per supplier.
+     * the first race on. The upgrades it plans count as money to find: a plan made to buy places keeps nothing spare.
+     * It is not rebuilt per supplier.
      *
      * @param Plan $plan
      */
     private static function affordable(array $plan, int $cost, int $currentTyreCost): bool
     {
         $extra = $cost - $currentTyreCost;
+        $freed = 0;
         $lowered = [];
         foreach ($plan['rows'] as $i => $row) {
-            $row['balance'] -= $extra * ($i + 1);
+            $freed += SeasonPlan::upgrades([$row]);
+            $row['balance'] += $freed - $extra * ($i + 1);
             $lowered[] = $row;
         }
 
-        return CtrPlanner::headroom($lowered, $plan['cushion'], $plan['target']) >= 0;
+        return SeasonPlan::headroom($lowered, $plan['cushion'], $plan['target']) >= 0;
     }
 
     private static function isOut(?string $verdict): int

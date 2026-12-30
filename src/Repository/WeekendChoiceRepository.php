@@ -12,12 +12,14 @@ use PDO;
  */
 class WeekendChoiceRepository
 {
+    public const array ITEMS = ['testing', 'training', 'staff', 'smoke'];
+
     public function __construct(private readonly PDO $pdo)
     {
     }
 
     /**
-     * @return array{testing?: 'do'|'skip', training?: 'do'|'skip'}
+     * @return array<value-of<self::ITEMS>, 'do'|'skip'>
      */
     public function choices(int $userId, int $season, int $race): array
     {
@@ -28,10 +30,10 @@ class WeekendChoiceRepository
 
         $out = [];
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
-            if ($row['item'] === 'testing' && ($row['choice'] === 'do' || $row['choice'] === 'skip')) {
-                $out['testing'] = $row['choice'];
-            } elseif ($row['item'] === 'training' && ($row['choice'] === 'do' || $row['choice'] === 'skip')) {
-                $out['training'] = $row['choice'];
+            $item = $row['item'];
+            $choice = $row['choice'];
+            if (in_array($item, self::ITEMS, true) && ($choice === 'do' || $choice === 'skip')) {
+                $out[$item] = $choice;
             }
         }
 

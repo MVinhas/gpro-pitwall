@@ -9,7 +9,7 @@ namespace App\Engineer;
  *   offers: int, retiring: bool, favourites: int}
  * @phpstan-type Out array{retiring: int, cap: int, age: int, offers: int, salary_average: int,
  *   salary_plan: int, switch_cost: int}
- * @phpstan-import-type BudgetRow from SeasonBudget
+ * @phpstan-import-type BudgetRow from SeasonPlan
  * @phpstan-type HiringMoney array{rows: list<BudgetRow>, cushion: int, target: int, envelope: int, spare: int}
  * @phpstan-type Pick array{id: int, name: string, rating: float, gain: ?float, oa: int, age: int, salary: int,
  *   fee: int, favourites: int, one_off: int, fits: 'plan'|'cuts'|'unknown', cut: int}
@@ -281,8 +281,8 @@ final readonly class DriverHiringAdvisor
             $lowered[] = $row;
         }
 
-        return CtrPlanner::headroom($money['rows'], $money['cushion'], $money['target'])
-            - CtrPlanner::headroom($lowered, $money['cushion'], $money['target']);
+        return SeasonPlan::headroom($money['rows'], $money['cushion'], $money['target'])
+            - SeasonPlan::headroom($lowered, $money['cushion'], $money['target']);
     }
 
     /**

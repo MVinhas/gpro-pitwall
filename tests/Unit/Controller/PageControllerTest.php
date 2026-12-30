@@ -406,6 +406,32 @@ final class PageControllerTest extends TestCase
         $this->assertSame(15, PageController::resolveTestingLaps($session, null, null));
     }
 
+    public function testChoosingToTestMeansEveryLapUntilTheManagerSetsAnother(): void
+    {
+        $laps = static fn (?int $set, ?string $choice = 'do', bool $done = false, ?string $override = null): bool
+            => PageController::wholeSession($set, $choice, $done, $override);
+
+        $this->assertTrue($laps(null));
+        $this->assertFalse($laps(0), 'the slider dragged to 0 stays at 0');
+        $this->assertFalse($laps(40));
+        $this->assertFalse($laps(null, null));
+        $this->assertFalse($laps(null, done: true), 'a session already run is not run again');
+        $this->assertFalse($laps(null, override: 'No testing in Rookie'));
+    }
+
+    public function testStaffCoursesAreOnlyOfferedWhileGproTakesOne(): void
+    {
+        $courses = [['value' => 'efficiency', 'name' => 'Efficiency training', 'cost' => 1_000_000]];
+
+        $this->assertSame($courses, PageController::staffCourses(['canTrain' => 1, 'availTrainings' => $courses]));
+        $this->assertSame($courses, PageController::staffCourses(['availTrainings' => $courses]));
+        $this->assertSame([], PageController::staffCourses(['canTrain' => 0, 'availTrainings' => $courses]));
+        $this->assertSame([], PageController::staffCourses([
+            'canTrain' => 1, 'trainingLevelTooLow' => 1, 'availTrainings' => $courses,
+        ]));
+        $this->assertSame([], PageController::staffCourses([]));
+    }
+
     public function testTheCockpitSmokeLapCountsTrainingWear(): void
     {
         $swap = [['part' => 'Engine', 'level' => 1, 'start' => 85, 'est' => 20.0, 'end' => 105.0]];

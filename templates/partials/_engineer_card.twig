@@ -3,8 +3,9 @@
    carries both calls when pinned ("Your call: … (engineer proposes …)"). #}
 {% if engineer is defined and engineer is not empty %}
     {% set objective = engineer.objective %}
-    {% set step_titles = {car: 'Step 1 · Update the car', prep: 'Step 2 · Testing and training', race: 'Step 3 · Race settings'} %}
-    {% set labels = {ctr: 'CTR', parts: 'parts', smoke: 'letting a part smoke', risk: 'risk settings', tyres: 'tyre supplier'} %}
+    {% set step_titles = {car: 'Update the car', prep: 'Testing and training', race: 'Race settings'} %}
+    {% set labels = {ctr: 'CTR', parts: 'parts', smoke: 'letting a part smoke', risk: 'risk settings', tyres: 'tyre supplier', training: 'driver training', staff_training: 'staff training'} %}
+    {% set step_number = 0 %}
     <section class="card" aria-labelledby="engineer-title">
         <div class="card-hd flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div class="min-w-0">
@@ -33,9 +34,10 @@
                 {% set step = line.step|default('season') %}
                 {% set prev_step = loop.first ? null : engineer.lines[loop.index0 - 1].step|default('season') %}
                 {% if step != prev_step and step != 'season' %}
+                    {% set step_number = step_number + 1 %}
                     <div role="group" aria-labelledby="engineer-step-{{ step }}" class="py-3 first:pt-0 last:pb-0">
                         <h4 id="engineer-step-{{ step }}" class="t-label mb-2 flex items-center gap-2 whitespace-nowrap">
-                            {{ step_titles[step] }}
+                            Step {{ step_number }} · {{ step_titles[step] }}
                             {% if step == 'car' and engineer.car_updated %}<span class="rounded-md border border-slate-300 px-1.5 py-0.5 text-xs font-medium normal-case tracking-normal text-slate-900">Done</span>{% endif %}
                         </h4>
                         <div class="divide-y divide-slate-200">
@@ -51,9 +53,11 @@
                         <div class="flex shrink-0 flex-wrap items-center gap-3">
                             {% if line.anchor %}<a href="{{ line.anchor }}" class="text-xs font-medium text-blue-600 hover:underline">Details<span class="sr-only"> for {{ labels[line.key] ?? line.key }}</span></a>{% endif %}
                             {% if line.choice is defined %}
-                                {% set choice_buttons = line.choice.chosen is null
-                                    ? [{value: 'do', label: "I'll do it"}, {value: 'skip', label: 'Decline'}]
-                                    : [{value: 'clear', label: 'Undo'}] %}
+                                {% set choice_buttons = line.choice.chosen is not null
+                                    ? [{value: 'clear', label: 'Undo'}]
+                                    : (line.choice.item == 'smoke'
+                                        ? [{value: line.choice.offer, label: line.choice.offer == 'skip' ? 'Swap instead' : 'Smoke instead'}]
+                                        : [{value: 'do', label: "I'll do it"}, {value: 'skip', label: 'Decline'}]) %}
                                 {% for button in choice_buttons %}
                                     <form method="post" action="/engineer/choice">
                                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -61,7 +65,7 @@
                                         <input type="hidden" name="race" value="{{ line.choice.race }}">
                                         <input type="hidden" name="item" value="{{ line.choice.item }}">
                                         <input type="hidden" name="choice" value="{{ button.value }}">
-                                        <button type="submit" class="btn btn-sm btn-secondary">{{ button.label }}<span class="sr-only"> for {{ line.choice.item }}</span></button>
+                                        <button type="submit" class="btn btn-sm btn-secondary">{{ button.label }}<span class="sr-only"> for {{ labels[line.key] ?? line.key }}</span></button>
                                     </form>
                                 {% endfor %}
                             {% endif %}
@@ -75,6 +79,44 @@
                     </div>
                 {% endif %}
             {% endfor %}
+            {% if engineer.options|length > 1 %}
+                <div class="py-3 last:pb-0">
+                    <h4 id="engineer-options" class="t-label mb-2">Every way to run this weekend</h4>
+                    <div class="dt-scroll">
+                        <table class="dt" aria-labelledby="engineer-options">
+                            <thead class="bg-slate-50">
+                                <tr>
+                                    <th class="dt-th">Option</th>
+                                    <th class="dt-th hidden md:table-cell">Car changes</th>
+                                    <th class="dt-th text-right hidden sm:table-cell">CTR</th>
+                                    <th class="dt-th text-right hidden sm:table-cell">Cost now</th>
+                                    <th class="dt-th text-right hidden sm:table-cell">Strength</th>
+                                    <th class="dt-th text-right">Season end</th>
+                                    <th class="dt-th text-right">Overall</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100">
+                                {% for option in engineer.options %}
+                                    <tr>
+                                        <td class="dt-td whitespace-normal {{ option.chosen ? 'font-semibold text-slate-900' }}">
+                                            {{ option.label }}
+                                            {% if option.advised %}<span class="ml-1 inline-block rounded-md border border-slate-300 px-1.5 py-0.5 text-xs font-medium text-slate-900">Advised</span>{% endif %}
+                                            {% if option.chosen and not option.advised %}<span class="ml-1 inline-block rounded-md border border-slate-300 px-1.5 py-0.5 text-xs font-medium text-slate-900">Your call</span>{% endif %}
+                                        </td>
+                                        <td class="dt-td hidden whitespace-normal md:table-cell">{{ option.changes }}</td>
+                                        <td class="dt-td text-right hidden sm:table-cell">{{ option.ctr }}</td>
+                                        <td class="dt-td text-right hidden sm:table-cell">{{ option.cost }}</td>
+                                        <td class="dt-td text-right hidden sm:table-cell">{{ option.strength }}</td>
+                                        <td class="dt-td text-right {{ option.short ? 'font-medium text-red-700' }}">{{ option.end }}{{ option.short ? ' · short' }}</td>
+                                        <td class="dt-td text-right">{{ option.against }}</td>
+                                    </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                    <p class="t-caption mt-2">Each option is planned to the end of the season. Strength is the car's average PHA per race against today's. Overall compares it with the advice, counting money, places and the car left for next season. Facility upgrades are not counted.</p>
+                </div>
+            {% endif %}
         </div>
     </section>
 {% endif %}

@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace App\Tests\Unit\Engineer;
 
 use App\Engineer\BoostPlanner;
-use App\Engineer\SeasonBudget;
+use App\Engineer\RacedCars;
+use App\Engineer\WeekendProblem;
+use App\Engineer\WeekendSolver;
 use App\Service\CarWearService;
 use PDO;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -21,14 +23,15 @@ final class BoostPlannerTest extends TestCase
     private const int LAPS = 60;
 
     private BoostPlanner $planner;
+    private CarWearService $wear;
 
     protected function setUp(): void
     {
-        $wear = new CarWearService(new PDO('sqlite::memory:'), [
+        $this->wear = new CarWearService(new PDO('sqlite::memory:'), [
             'driver_wear_factors' => [],
             'part_level_factors' => [1 => 1.02],
         ]);
-        $this->planner = new BoostPlanner($wear, new SeasonBudget($wear));
+        $this->planner = new BoostPlanner($this->wear);
     }
 
     /**
@@ -40,49 +43,67 @@ final class BoostPlannerTest extends TestCase
     }
 
     /**
-     * @return list<array{race: int, track_name: ?string, base: ?array<string, float>}>
-     */
-    private function rounds(int $count): array
-    {
-        $rounds = [];
-        for ($i = 0; $i < $count; $i++) {
-            $rounds[] = ['race' => 4 + $i, 'track_name' => 'T' . (4 + $i), 'base' => ['Engine' => 10.0, 'Chassis' => 10.0]];
-        }
-
-        return $rounds;
-    }
-
-    /**
+     * The boost advice on a solved plan at CTR 0, where only a level 1 part can be bought.
+     *
      * @param array<string, mixed> $o
      * @return array<string, mixed>
      */
     private function plan(array $o = []): array
     {
         $o += [
-            'most' => true,
             'rounds' => 1,
             'parts' => $this->engine(0.0),
-            'prices' => ['Engine' => 450_000, 'Chassis' => 200_000],
             'locked' => false,
-            'balances' => null,
-            'cushion' => 0,
-            'target' => 0,
+            'headroom' => null,
+            'upgrade' => 0,
             'places' => 0.63,
             'gain' => 30_000,
         ];
+        $base = array_fill_keys(array_keys($o['parts']), 10.0);
+        $races = [];
+        for ($i = 0; $i < $o['rounds']; $i++) {
+            $races[] = [
+                'race' => 4 + $i, 'track_name' => 'T' . $i, 'base' => $base, 'demand' => null, 'laps' => self::LAPS,
+                'pace' => 0.0, 'seconds_per_place' => 5.0,
+            ];
+        }
+        $solver = new WeekendSolver(new WeekendProblem(
+            objective: 'stay',
+            division: 'Amateur',
+            races: $races,
+            season: $races,
+            parts: $o['parts'],
+            prices: array_fill_keys(array_keys($o['parts']), [1 => 450_000]),
+            driverFactor: 1.0,
+            cash: 5_000_000,
+            committed: 0,
+            income: 0,
+            habit: 0,
+            spend: 0,
+            seasonStart: null,
+            locked: $o['locked'],
+            energyCap: 0,
+            usualCtr: 0.0,
+            raced: RacedCars::from($o['parts'], [], [], [], 1),
+            racePrize: 0,
+            session: null,
+            testing: null,
+            smoking: 'skip',
+            raised: false,
+            levelsLast: false,
+            bonus: 0,
+        ), $this->wear, []);
+        $solved = $solver->solve();
+        $plan = $solved['options'][$solved['chosen']];
+        $solver->resume($plan);
+        $plan['rows'][0]['replaced'][] = ['part' => 'Engine', 'cost' => $o['upgrade'], 'level' => 2, 'kind' => 'upgrade'];
 
         return $this->planner->plan(
-            $o['most'],
-            $this->rounds($o['rounds']),
-            $o['parts'],
-            $o['prices'],
+            $solver,
+            ['headroom' => $o['headroom'] ?? $plan['headroom']] + $plan,
+            $base,
             1.0,
-            0,
-            $o['locked'],
             self::LAPS,
-            $o['balances'] ?? array_fill(0, $o['rounds'], 5_000_000),
-            $o['cushion'],
-            $o['target'],
             $o['places'],
             $o['gain'],
         );
@@ -112,7 +133,7 @@ final class BoostPlannerTest extends TestCase
         $this->assertSame(0.0, BoostPlanner::placesPerStint(20, 0.0, 12.0, 'Easy'));
     }
 
-    public function testPromoteTakesAllThreeWhenNothingReachesTheLimit(): void
+    public function testAllThreeWhenTheyBringNoPartForward(): void
     {
         $choice = $this->plan();
 
@@ -166,19 +187,19 @@ final class BoostPlannerTest extends TestCase
         $this->assertSame(1, $choice['blocked']['stints'] ?? null);
     }
 
-    public function testStayTakesFreeStintsOnTheLastRace(): void
+    public function testFreeStintsAreTakenEvenForNoGain(): void
     {
-        $choice = $this->plan(['most' => false, 'parts' => $this->engine(64.0), 'gain' => 0, 'places' => 0.0]);
+        $choice = $this->plan(['parts' => $this->engine(64.0), 'gain' => 0, 'places' => 0.0]);
 
         $this->assertSame(3, $choice['stints']);
         $this->assertSame(0, $choice['cost']);
         $this->assertNull($choice['blocked']);
     }
 
-    public function testStayRefusesAStintThatAddsAPurchase(): void
+    public function testAStintIsRefusedWhenThePurchaseItAddsCostsMore(): void
     {
         // Three races end at 94.0 without boost and 97.12 with one stint; two stints end at 100.24, a new Engine.
-        $choice = $this->plan(['most' => false, 'rounds' => 3, 'parts' => $this->engine(64.0)]);
+        $choice = $this->plan(['rounds' => 3, 'parts' => $this->engine(64.0)]);
 
         $this->assertSame(1, $choice['stints']);
         $this->assertSame(0, $choice['cost']);
@@ -188,11 +209,27 @@ final class BoostPlannerTest extends TestCase
         );
     }
 
-    public function testStayStepsUpOnlyAboveTheMargin(): void
+    public function testCashStopsAStintTheSeasonCannotCarry(): void
     {
-        // From one free stint, three stints add 2 x gain for the $450k Engine: $100,000 net at $275,000 a stint.
-        $at = $this->plan(['most' => false, 'rounds' => 3, 'parts' => $this->engine(64.0), 'gain' => 275_000]);
-        $above = $this->plan(['most' => false, 'rounds' => 3, 'parts' => $this->engine(64.0), 'gain' => 275_001]);
+        $o = ['rounds' => 3, 'parts' => $this->engine(64.0), 'gain' => 500_000, 'headroom' => 449_999];
+        $choice = $this->plan($o);
+
+        $this->assertSame(1, $choice['stints']);
+        $this->assertSame(
+            ['stints' => 2, 'why' => 'cash', 'part' => null, 'gain' => 500_000, 'cost' => 450_000],
+            $choice['blocked'],
+        );
+        // An upgrade the plan still means to buy is money a stint may have instead.
+        $this->assertSame(3, $this->plan(['upgrade' => 1] + $o)['stints']);
+        $this->assertSame(1, $this->plan(['upgrade' => 1, 'headroom' => -1] + $o)['stints']);
+    }
+
+    /** From one free stint, three add two gains for a $450k Engine: they have to clear it by $100k. */
+    public function testAPaidStintHasToClearTheMargin(): void
+    {
+        $o = ['rounds' => 3, 'parts' => $this->engine(64.0)];
+        $at = $this->plan($o + ['gain' => 275_000]);
+        $above = $this->plan($o + ['gain' => 275_001]);
 
         $this->assertSame(1, $at['stints']);
         $this->assertSame('value', $at['blocked']['why'] ?? null);
@@ -202,70 +239,11 @@ final class BoostPlannerTest extends TestCase
         $this->assertNull($above['blocked']);
     }
 
-    public function testMostThatPassTakesAPaidStintTheBudgetCarries(): void
-    {
-        $choice = $this->plan(['rounds' => 3, 'parts' => $this->engine(64.0)]);
-
-        $this->assertSame(3, $choice['stints']);
-        $this->assertSame(450_000, $choice['cost']);
-        $this->assertNull($choice['blocked']);
-    }
-
-    public function testCashStopsAStintTheEndTargetCannotCarry(): void
-    {
-        $choice = $this->plan([
-            'rounds' => 3,
-            'parts' => $this->engine(64.0),
-            'balances' => [1_000_000, 1_000_000, 500_000],
-            'target' => 100_000,
-        ]);
-
-        $this->assertSame(1, $choice['stints']);
-        $this->assertSame(
-            ['stints' => 2, 'why' => 'cash', 'part' => null, 'gain' => 30_000, 'cost' => 450_000],
-            $choice['blocked'],
-        );
-    }
-
-    public function testCashStopsAPurchaseBroughtForwardIntoAThinRace(): void
-    {
-        // Four races: the Engine is bought before the last one anyway. Two stints bring it forward a race,
-        // into the one whose balance cannot carry it. The season's repairs are the same either way.
-        $choice = $this->plan([
-            'rounds' => 4,
-            'parts' => $this->engine(64.0),
-            'balances' => [1_000_000, 1_000_000, 400_000, 1_000_000],
-        ]);
-
-        $this->assertSame(1, $choice['stints']);
-        $this->assertSame('cash', $choice['blocked']['why'] ?? null);
-        $this->assertSame(450_000, $choice['blocked']['cost'] ?? null);
-    }
-
-    public function testAPurchaseBroughtForwardIsFreeWhenTheCashCarriesIt(): void
-    {
-        $choice = $this->plan(['most' => false, 'rounds' => 4, 'parts' => $this->engine(64.0)]);
-
-        $this->assertSame(3, $choice['stints']);
-        $this->assertSame(0, $choice['cost']);
-    }
-
     public function testAPlanAlreadyShortKeepsFreeStints(): void
     {
-        $choice = $this->plan(['rounds' => 3, 'balances' => [-1, -1, -1]]);
+        $choice = $this->plan(['rounds' => 3, 'headroom' => -1]);
 
         $this->assertSame(3, $choice['stints']);
-    }
-
-    public function testAnUnpricedPurchaseIsRuledOut(): void
-    {
-        $choice = $this->plan(['rounds' => 3, 'parts' => $this->engine(64.0), 'prices' => ['Engine' => null]]);
-
-        $this->assertSame(1, $choice['stints']);
-        $this->assertSame(
-            ['stints' => 2, 'why' => 'unpriced', 'part' => 'Engine', 'gain' => 30_000, 'cost' => 0],
-            $choice['blocked'],
-        );
     }
 
     public function testWithoutPlanAppliesOnlyThePartLimit(): void

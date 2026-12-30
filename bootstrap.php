@@ -480,17 +480,11 @@ $container['service.upgrade_advisor'] = new \App\Service\PartUpgradeAdvisorServi
     $container['service.pha_match'],
     $container['config']['secrets']['part_pha_contribution'] ?? [],
 );
-$seasonBudget = new \App\Engineer\SeasonBudget($container['service.car_wear']);
-$container['service.swap_level_picker'] = new \App\Engineer\SwapLevelPicker(
-    $seasonBudget,
-    $container['config']['secrets']['part_pha_contribution'] ?? [],
-);
 
 $container['service.swap_advisor'] = new \App\Service\PartSwapAdvisorService(
     $container['service.car_wear'],
     $container['service.pha_match'],
     $container['service.upgrade_advisor'],
-    $container['service.swap_level_picker'],
 );
 $container['service.training_advisor'] = new \App\Service\TrainingAdvisorService(
     $container['config']['secrets']['pilot_recruitment_factors'] ?? [],
@@ -531,6 +525,11 @@ $container['repository.weekend_choice'] = new \App\Repository\WeekendChoiceRepos
 $container['repository.season_budget'] = new \App\Repository\SeasonBudgetRepository($container['db']);
 
 $ctrCeiling = new \App\Engineer\CtrCeiling($container['service.car_wear']);
+$container['service.weekend_planner'] = new \App\Service\WeekendPlanner(
+    $container['service.car_wear'],
+    $container['service.cache'],
+    $container['config']['secrets']['part_pha_contribution'] ?? [],
+);
 
 $container['service.race_engineer'] = new \App\Service\RaceEngineerService(
     $container['repository.season_objective'],
@@ -540,18 +539,14 @@ $container['service.race_engineer'] = new \App\Service\RaceEngineerService(
     $container['repo.track'],
     $container['service.car_wear'],
     $container['service.car_wear_planner'],
-    new \App\Engineer\CtrPlanner($ctrCeiling, $seasonBudget),
+    $container['service.weekend_planner'],
+    $container['repo.race_history'],
     $container['repository.season_budget'],
     $ctrCeiling,
     $container['service.risk_advisor'],
     $container['service.boost_fuel'],
-    new \App\Engineer\BoostPlanner($container['service.car_wear'], $seasonBudget),
+    new \App\Engineer\BoostPlanner($container['service.car_wear']),
     $container['service.fuel_model'],
-    new \App\Engineer\UpgradeRanker(
-        $seasonBudget,
-        $container['config']['secrets']['part_pha_contribution'] ?? [],
-    ),
-    $container['service.swap_advisor'],
     $container['repo.race_telemetry'],
     $container['service.ideal_pilot'],
     $container['service.ctr_model'],

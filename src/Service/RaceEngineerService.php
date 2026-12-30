@@ -7,30 +7,32 @@ namespace App\Service;
 use App\Engineer\CashOutlook;
 use App\Engineer\BoostPlanner;
 use App\Engineer\CtrCeiling;
+use App\Engineer\Course;
 use App\Engineer\CtrPace;
-use App\Engineer\CtrPlanner;
-use App\Engineer\CtrPolicy;
 use App\Engineer\DriverHiringAdvisor;
 use App\Engineer\EnergyModel;
 use App\Engineer\EngineerInputs;
 use App\Engineer\GroupStanding;
 use App\Engineer\Money;
+use App\Engineer\PartPrices;
 use App\Engineer\PlaceGap;
+use App\Engineer\PlanLines;
 use App\Engineer\PrizeTable;
+use App\Engineer\RacedCars;
 use App\Engineer\RaceEngineer;
 use App\Engineer\RiskCurve;
-use App\Engineer\SeasonBudget;
 use App\Engineer\SeasonObjective;
+use App\Engineer\SeasonPlan;
 use App\Engineer\SeasonStart;
 use App\Engineer\SmokeCost;
-use App\Engineer\SmokeDeferral;
 use App\Engineer\SmokeRisk;
-use App\Engineer\StrengthFloor;
-use App\Engineer\SwapSeason;
 use App\Engineer\TestingGate;
 use App\Engineer\TyreSupplierAdvisor;
-use App\Engineer\UpgradeRanker;
+use App\Engineer\WeekendAdvice;
+use App\Engineer\WeekendProblem;
+use App\Engineer\WeekendSolver;
 use App\Repository\EconomyLedgerRepository;
+use App\Repository\RaceHistoryRepository;
 use App\Repository\RaceTelemetryRepository;
 use App\Repository\SeasonBudgetRepository;
 use App\Repository\SeasonObjectiveRepository;
@@ -48,20 +50,18 @@ use App\Support\TrackName;
  *
  * @phpstan-import-type InForce from SeasonObjective
  * @phpstan-import-type Line from RaceEngineer
- * @phpstan-import-type Plan from CtrPlanner
- * @phpstan-import-type Round from \App\Engineer\SeasonBudget
- * @phpstan-import-type Demand from UpgradeRanker
- * @phpstan-type PlanBasis array{
- *     rounds: list<Round>,
- *     parts: array<string, array{level: int, start: int|float, track_base: int|float, training?: int|float}>,
- *     prices: array<string, ?int>,
- *     driverFactor: float
- * }
+ * @phpstan-import-type Plan from SeasonPlan
+ * @phpstan-import-type Outlook from CashOutlook
+ * @phpstan-import-type OptionRow from PlanLines
+ * @phpstan-import-type Demand from WeekendProblem
+ * @phpstan-import-type Race from WeekendProblem
+ * @phpstan-type Round array{race: int, track_name: ?string, base: ?array<string, float>}
+ * @phpstan-type Choices array{testing?: string, training?: string, staff?: string, smoke?: string}
+ * @phpstan-type Weekend array{advice: WeekendAdvice, driver: ?Course, staff: ?Course}
  * @phpstan-import-type Risk from EngineerInputs
  * @phpstan-import-type BoostAdvice from EngineerInputs
  * @phpstan-import-type TestingTarget from EngineerInputs
  * @phpstan-import-type WearAdvice from EngineerInputs
- * @phpstan-import-type SwapPick from EngineerInputs
  * @phpstan-import-type SmokeQuote from EngineerInputs
  * @phpstan-import-type TyreAdvice from TyreSupplierAdvisor
  * @phpstan-import-type TyreVerdict from TyreSupplierAdvisor
@@ -114,15 +114,20 @@ use App\Support\TrackName;
  * }
  * @phpstan-type DriverCall array{advice: DriverAdvice, line: Line, panel: DriverPanel}
  * @phpstan-type EnergyCap array{cap: int, estimate: bool, start: ?int}
- * @phpstan-type TestingCall array{gate: TestingGate, picks: list<SwapPick>, unaffordable: bool}
  * @phpstan-type Context array{
+ *     user: int,
  *     season: int,
  *     raceNb: int,
  *     cash: int,
  *     weekends: list<array<string, mixed>>,
  *     ledger: list<array<string, mixed>>,
  *     outlook_ledger: list<array<string, mixed>>,
- *     outlook: array{known: bool, committed: ?int, income: ?int, free_cash: ?int, end_committed: ?int},
+ *     outlook: Outlook,
+ *     usual_ctr: float,
+ *     earned: list<array<string, mixed>>,
+ *     run: list<array<string, mixed>>,
+ *     objectives: array<int, string>,
+ *     every_race: bool,
  *     objective: InForce
  * }
  */
@@ -132,11 +137,11 @@ class RaceEngineerService
     private const string AUTO = 'auto';
     private const array TYRE_DIVISIONS = ['Pro', 'Master', 'Elite'];
     private const array TYRE_WEAR_SCALE = ['Very Low' => 1, 'Low' => 2, 'Medium' => 3, 'High' => 4, 'Very High' => 5];
-    /** The plan keys the second planning pass, on the car after its update, decides. */
-    private const array FROM_PASS_TWO = [
-        'ctr', 'ctr_kind', 'safety', 'target', 'target_kind', 'cushion', 'shortfall', 'partial', 'value',
-        'energy_cap', 'energy_estimate', 'energy_start', 'refused_swap_cost', 'infeasible', 'rows', 'envelope',
-    ];
+    /** GPRO's bonus for taking part in every race of the season. */
+    private const int FULL_SEASON_BONUS = 5_000_000;
+    private const int SESSION_LAPS = 100;
+    /** Signing longer than this is not on offer, so a driver's course is never counted past it. */
+    private const int LONGEST_CONTRACT = 17;
     private const string OFFER_NOTE = 'Offer a 17-race contract. Each offer costs from $500,000 and is not refunded; '
         . 'drivers decide Mondays and Thursdays, 19:00–21:00 CET.';
     /** Why market drivers were left out, in the order the panel lists them. */
@@ -158,15 +163,14 @@ class RaceEngineerService
         private readonly TrackRepository $tracks,
         private readonly CarWearService $wear,
         private readonly CarWearPlannerService $planner,
-        private readonly CtrPlanner $ctrPlanner,
+        private readonly WeekendPlanner $weekendPlanner,
+        private readonly RaceHistoryRepository $history,
         private readonly SeasonBudgetRepository $budgets,
         private readonly CtrCeiling $ceiling,
         private readonly RiskAdvisorService $riskAdvisor,
         private readonly BoostFuelService $boost,
         private readonly BoostPlanner $boostPlanner,
         private readonly FuelModel $fuel,
-        private readonly UpgradeRanker $ranker,
-        private readonly PartSwapAdvisorService $swapAdvisor,
         private readonly RaceTelemetryRepository $telemetry,
         private readonly IdealPilotService $idealPilot,
         private readonly CtrModelService $ctrModel,
@@ -188,7 +192,8 @@ class RaceEngineerService
      *     season: int,
      *     tyres: ?TyrePanel,
      *     car_updated: bool,
-     *     driver: ?DriverPanel
+     *     driver: ?DriverPanel,
+     *     options: list<OptionRow>
      * }
      */
     public function forCockpit(int $userId, array $c, bool $stale = false): array
@@ -206,67 +211,36 @@ class RaceEngineerService
                 'tyres' => null,
                 'car_updated' => $locked,
                 'driver' => null,
+                'options' => [],
             ];
         }
 
         $choices = $this->choicesFor($userId, $season, $ctx['raceNb']);
         $rounds = $this->rounds($c);
         $energy = $this->energyCap($ctx, $rounds, $c);
-        ['basis' => $basis, 'plan' => $plan, 'inputs' => $inputs]
-            = $this->pass($ctx, $c, $rounds, $energy, $locked, $choices);
-
-        $call = $this->testingCall($ctx, $c, $plan, $basis, $inputs, $locked, $choices['testing'] ?? null);
-        $inputs = self::withTestingCall($inputs, $call);
-        if (self::testingWontHappen($inputs) && self::hasTestingWear($c)) {
-            // The gate, the unlock call and the engineer's own skip stay pass 1's: they read the wear as given,
-            // before testing is dropped, and the Cockpit still counts its laps.
-            $skip = RaceEngineer::testingSkip($inputs);
-            $laps = $inputs->testingLaps;
-            $c = $this->withoutTestingWear($c);
-            ['basis' => $basis, 'plan' => $plan, 'inputs' => $inputs]
-                = $this->pass($ctx, $c, $rounds, $energy, $locked, $choices);
-            $inputs = self::withTestingCall($inputs, $call)->withTestingSkip($skip, $laps);
-        }
-
-        // Quoted at pass 1's CTR: a part let smoke takes the upgrade out of the update the second pass plans.
-        $inputs = $inputs->withSmoke($this->smokeQuotes($ctx, $inputs, $basis, $c));
-
-        // Under a plan the advice waits for the plan it is checked against, below.
-        $tyres = $plan === null ? $this->tyreAdvice($c, null, $ctx) : null;
-        if ($plan !== null && $basis !== null) {
-            if ($call['picks'] !== []) {
-                $plan['swap_picks'] = [...$inputs->swapPicks, ...$call['picks']];
-                $inputs = $inputs->withPlan($plan);
-            }
-            $tyres = $this->tyreAdvice($c, $plan, $ctx);
-            $tyreExtra = self::tyrePickExtra($tyres, $ctx['outlook_ledger']);
-            $plan = self::payingTyreExtra($plan, $tyreExtra);
-            $inputs = $inputs->withPlan($plan);
-            $outlook = ['committed' => (int) $ctx['outlook']['committed'] + $tyreExtra] + $ctx['outlook'];
-            $saved = $plan;
-            if (!$locked) {
-                if (RaceEngineer::letSmoke($inputs) === []) {
-                    $plan = $this->withUpgrades($plan, $inputs, $objective, $outlook, $ctx['cash'], $basis, $c);
-                    $inputs = $inputs->withPlan($plan);
-                }
-                ['card' => $plan, 'saved' => $saved]
-                    = $this->afterTheUpdate($ctx, $plan, $basis, $inputs, $c, $energy, $tyreExtra);
-                $inputs = $inputs->withPlan($plan);
-            } else {
-                $saved['upgrades_locked'] = true;
-            }
+        ['weekend' => $weekend, 'plan' => $plan, 'tyres' => $tyres]
+            = $this->plannedSeason($ctx, $c, $rounds, $energy['cap'], $locked, $choices);
+        if ($plan !== null) {
             try {
-                $this->budgets->save($userId, $season, $ctx['raceNb'], $saved);
+                $this->budgets->save($userId, $season, $ctx['raceNb'], $plan);
             } catch (\Throwable $e) {
                 // Saving only feeds the Season screen; the advice stands without it.
                 error_log('[Engineer] ' . $e::class);
             }
+        } elseif (($choices['testing'] ?? null) !== 'do' && self::hasTestingWear($c)) {
+            // Without a plan the engineer advises no test, so its wear is not on the car.
+            $c = $this->withoutTestingWear($c);
+        }
+
+        $inputs = $this->inputs($ctx, $rounds, $weekend, $plan, $c, $locked, $energy, $choices);
+        if ($weekend === null) {
+            $inputs = $inputs->withSmoke($this->smokeQuotes($ctx, $inputs, $c));
         }
 
         $driver = $objective['over']
             ? null
             : $this->driverCall($c, $inputs, $ctx['cash'], $objective['objective'] === SeasonObjective::PROMOTE);
-        $inputs = $inputs->withBoost($this->boostAdvice($ctx, $inputs, $basis, $c, $locked));
+        $inputs = $inputs->withBoost($this->boostAdvice($ctx, $inputs, $c));
         $lines = RaceEngineer::brief($inputs->withTyreAdvice($tyres)->withDriverAdvice($driver['advice'] ?? null));
 
         return [
@@ -276,6 +250,7 @@ class RaceEngineerService
             'tyres' => $tyres === null ? null : self::tyrePanel($tyres),
             'car_updated' => $locked,
             'driver' => $driver['panel'] ?? null,
+            'options' => $weekend === null || $objective['over'] ? [] : PlanLines::options($weekend['advice']),
         ];
     }
 
@@ -312,130 +287,331 @@ class RaceEngineerService
     }
 
     /**
-     * One planning pass over $c: the basis, the plan with its forced swaps' season picks, and the inputs.
+     * The weekend solved with the season's tyres paid for, and what the season then looks like.
      *
      * @param Context $ctx
      * @param array<string, mixed> $c
      * @param list<Round> $rounds
-     * @param EnergyCap $energy
-     * @param array{testing?: string, training?: string} $choices
-     * @return array{basis: ?PlanBasis, plan: ?Plan, inputs: EngineerInputs}
+     * @param Choices $choices
+     * @return array{weekend: ?Weekend, plan: ?Plan, tyres: ?TyreAdvice}
      */
-    private function pass(array $ctx, array $c, array $rounds, array $energy, bool $locked, array $choices): array
-    {
-        $basis = $this->planBasis($ctx['outlook'], $ctx['raceNb'], $rounds, $c);
-        $plan = $basis === null ? null : $this->plan($ctx, $basis, $this->policy($ctx, $basis, $c, $energy), $locked);
-        $inputs = $this->inputs(
-            $ctx['objective'],
-            $ctx['outlook'],
-            $ctx['cash'],
-            $ctx['raceNb'],
-            $rounds,
-            $plan,
-            $c,
-            $locked,
-            $energy,
-            $choices,
-            $ctx['season'],
-        );
-        if ($plan === null || $locked) {
-            return ['basis' => $basis, 'plan' => $plan, 'inputs' => $inputs];
+    private function plannedSeason(
+        array $ctx,
+        array $c,
+        array $rounds,
+        int $energyCap,
+        bool $locked,
+        array $choices,
+    ): array {
+        $weekend = $this->plannedWeekend($ctx, $c, $rounds, $energyCap, $locked, $choices);
+        $plan = $weekend === null ? null : SeasonPlan::from($weekend['advice'], $ctx['objectives']);
+        $tyres = $this->tyreAdvice($c, $plan, $ctx);
+        $tyreExtra = self::tyrePickExtra($tyres, $ctx['outlook_ledger']);
+        if ($weekend !== null && $tyreExtra !== 0) {
+            // The contract is signed before anything the rest of the season buys.
+            $signed = ['committed' => (int) $ctx['outlook']['committed'] + $tyreExtra] + $ctx['outlook'];
+            $signedCtx = ['outlook' => $signed] + $ctx;
+            $weekend = $this->plannedWeekend($signedCtx, $c, $rounds, $energyCap, $locked, $choices);
+            $plan = $weekend === null ? null : SeasonPlan::from($weekend['advice'], $ctx['objectives']);
         }
 
-        $picks = [];
-        try {
-            $picks = $this->picksFor(
-                array_column($plan['rows'][0]['replaced'], 'part'),
-                $plan,
-                $this->swapSeasonFrom($ctx, $plan, $basis, $c),
-                $c,
-            );
-        } catch (\Throwable $e) {
-            // The picks only name a level; the parts line keeps its wording without them.
-            error_log('[Engineer] ' . $e::class);
-        }
-        if ($picks !== []) {
-            $plan['swap_picks'] = $picks;
-            $inputs = $inputs->withPlan($plan)->withSwapPicks($picks);
-        }
-
-        return ['basis' => $basis, 'plan' => $plan, 'inputs' => $inputs];
+        return ['weekend' => $weekend, 'plan' => $plan, 'tyres' => $tyres];
     }
 
     /**
-     * GPRO's testing gate on the wear as given, and under Promote the swaps that unlock it. Unlock swaps need a
-     * plan to be priced, so without one the gate is blocked; unless the manager chose to test, they must leave
-     * the session affordable, or the gate is blocked by the budget. A blocking part the picker can't judge
-     * leaves no swap to name, so it blocks too.
+     * The weekend solved, or null when it can't be: a failure leaves the card its plan-less advice.
      *
      * @param Context $ctx
      * @param array<string, mixed> $c
-     * @param ?Plan $plan
-     * @param ?PlanBasis $basis
-     * @return TestingCall
+     * @param list<Round> $rounds
+     * @param Choices $choices
+     * @return ?Weekend
      */
-    private function testingCall(
+    private function plannedWeekend(
         array $ctx,
         array $c,
-        ?array $plan,
-        ?array $basis,
-        EngineerInputs $inputs,
+        array $rounds,
+        int $energyCap,
         bool $locked,
-        ?string $choice,
-    ): array {
-        $gate = TestingGate::decide(
-            $inputs->testingOpen && $inputs->testingTarget !== null,
-            $inputs->division,
-            $ctx['objective']['objective'] ?? SeasonObjective::STAY,
-            $locked,
-            $this->carWear($c),
-            // A spent car update replaces nothing, whatever the Cockpit's swap advice says.
-            $locked ? [] : array_column(
-                $plan === null ? $inputs->wearAdvice['swap'] ?? [] : $plan['rows'][0]['replaced'],
-                'part',
-            ),
-        );
-        if ($gate->state !== TestingGate::UNLOCK || $choice === 'skip' || $locked) {
-            return ['gate' => $gate, 'picks' => [], 'unaffordable' => false];
-        }
-        if ($plan === null || $basis === null) {
-            return ['gate' => $gate->blocked(), 'picks' => [], 'unaffordable' => false];
-        }
-
-        $blocking = array_column($gate->blocking, 'part');
-        $picks = [];
+        array $choices,
+    ): ?array {
         try {
-            $picks = $this->picksFor($blocking, $plan, $this->swapSeasonFrom($ctx, $plan, $basis, $c), $c);
+            return $this->weekend($ctx, $c, $rounds, $energyCap, $locked, $choices);
         } catch (\Throwable $e) {
             error_log('[Engineer] ' . $e::class);
-        }
-        if (array_diff($blocking, array_column($picks, 'part')) !== []) {
-            return ['gate' => $gate->blocked(), 'picks' => [], 'unaffordable' => false];
-        }
-        if (
-            $choice !== 'do'
-            && RaceEngineer::testingHeadroom($inputs->withUnlockPicks($picks)) < RaceEngineer::TESTING_SESSION_COST
-        ) {
-            return ['gate' => $gate->blocked(), 'picks' => [], 'unaffordable' => true];
-        }
 
-        return ['gate' => $gate, 'picks' => $picks, 'unaffordable' => false];
+            return null;
+        }
     }
 
     /**
-     * @param TestingCall $call
+     * The weekend solved with its courses. A course is first weighed at what a place pays; the solved season may value
+     * one differently, and money may not stretch to a course, so the weekend is solved again when that changes which
+     * courses go. Null while the season can't be planned: costs, calendar or the next race's wear unknown.
+     *
+     * @param Context $ctx
+     * @param array<string, mixed> $c
+     * @param list<Round> $rounds
+     * @param Choices $choices
+     * @return ?Weekend
      */
-    private static function withTestingCall(EngineerInputs $inputs, array $call): EngineerInputs
-    {
-        return $inputs->withTestingGate($call['gate'], $call['unaffordable'])->withUnlockPicks($call['picks']);
+    private function weekend(
+        array $ctx,
+        array $c,
+        array $rounds,
+        int $energyCap,
+        bool $locked,
+        array $choices,
+    ): ?array {
+        $problem = $this->problem($ctx, $c, $rounds, $energyCap, $locked, $choices);
+        if ($problem === null) {
+            return null;
+        }
+
+        $spend = static fn (?Course ...$courses): int => array_sum(array_map(
+            static fn (?Course $course): int => $course !== null && $course->goes() ? $course->cost : 0,
+            $courses,
+        ));
+        [$driver, $staff] = $this->courses($c, $problem, PrizeTable::perPlace($problem->division), $choices);
+        $advice = $this->weekendPlanner->advise($problem->spending($spend($driver, $staff)));
+
+        [$driver, $staff] = $this->courses($c, $problem, $advice->plan()['place'], $choices);
+        if ($spend($driver, $staff) !== $advice->problem->spend) {
+            $advice = $this->weekendPlanner->advise($problem->spending($spend($driver, $staff)));
+        }
+        if ($advice->plan()['headroom'] < 0 && $advice->problem->spend > 0) {
+            [$driver, $staff] = [$driver?->unaffordable(), $staff?->unaffordable()];
+            if ($spend($driver, $staff) !== $advice->problem->spend) {
+                $advice = $this->weekendPlanner->advise($problem->spending($spend($driver, $staff)));
+            }
+        }
+
+        return ['advice' => $advice, 'driver' => $driver, 'staff' => $staff];
     }
 
-    private static function testingWontHappen(EngineerInputs $in): bool
+    /**
+     * The driver and staff courses still open this weekend, at what a place is worth to the plan.
+     *
+     * @param array<string, mixed> $c
+     * @param Choices $choices
+     * @return array{?Course, ?Course}
+     */
+    private function courses(array $c, WeekendProblem $problem, float $perPlace, array $choices): array
     {
-        return $in->testingChoice === 'skip'
-            || $in->testingGate === null
-            || !$in->testingGate->runs()
-            || ($in->testingChoice === null && !RaceEngineer::testingDrawn($in));
+        $office = self::arr($c['office'] ?? null);
+        $contract = $office['driRacesLeft'] ?? null;
+        $races = is_numeric($contract) && (int) $contract > 0 ? (int) $contract : count($problem->races);
+        /** @var list<array{name: string, score: float, cost: int, gains: array<string, float>}> $courses */
+        $courses = self::list($c['training_courses'] ?? $c['training_picks'] ?? null);
+
+        return [
+            OfficeFlags::done($office, 'doneDriTrain') ? null : Course::driver(
+                $courses,
+                $problem->division,
+                min($races, self::LONGEST_CONTRACT),
+                $perPlace,
+                $choices['training'] ?? null,
+            ),
+            OfficeFlags::done($office, 'doneStaffTrain') ? null : Course::staff(
+                self::list($c['staff_courses'] ?? null),
+                $perPlace,
+                $choices['staff'] ?? null,
+            ),
+        ];
+    }
+
+    /**
+     * Everything the weekend is solved from. Null unless the season can be planned: division, costs and parts known,
+     * a race left, the calendar's first remaining round being the next race, and its track wear known for every part.
+     *
+     * @param Context $ctx
+     * @param array<string, mixed> $c
+     * @param list<Round> $rounds
+     * @param Choices $choices
+     */
+    private function problem(
+        array $ctx,
+        array $c,
+        array $rounds,
+        int $energyCap,
+        bool $locked,
+        array $choices,
+    ): ?WeekendProblem {
+        $outlook = $ctx['outlook'];
+        $raceNb = $ctx['raceNb'];
+        $parts = $this->wearParts($c);
+        $division = self::stringOrNull($c['division'] ?? null);
+        if (
+            $division === null || !$outlook['known'] || $parts === null
+            || $raceNb < 1 || $raceNb > SeasonObjective::RACES
+        ) {
+            return null;
+        }
+
+        $season = $this->races($ctx['season'], $rounds, $this->demands($c), $division);
+        $left = array_values(array_filter($season, static fn (array $race): bool => $race['race'] >= $raceNb));
+        // The first round must be the next race itself: a calendar gap would price the wrong track.
+        if (
+            ($left[0]['race'] ?? null) !== $raceNb
+            || $left[0]['base'] === null
+            || array_diff_key($parts, $left[0]['base']) !== []
+        ) {
+            return null;
+        }
+
+        $now = [];
+        $prices = [];
+        foreach ($parts as $part => $row) {
+            $now[$part] = ['level' => $row['level'], 'start' => $row['start']];
+            $prices[$part] = PartPrices::for($part, $this->planner->listedPrices(self::arr($c['car'] ?? null), $part));
+        }
+        $numbers = $ctx['objective']['numbers'];
+        $tested = OfficeFlags::done(self::arr($c['office'] ?? null), 'doneTesting');
+        $asked = max(0, (int) ($c['training_laps'] ?? 0));
+        $testing = $choices['testing'] ?? null;
+
+        return new WeekendProblem(
+            objective: $ctx['objective']['objective'] ?? SeasonObjective::STAY,
+            division: $division,
+            races: $left,
+            season: $season,
+            parts: $now,
+            prices: $prices,
+            driverFactor: $this->wear->driverFactor(self::arr($c['driver'] ?? null)),
+            cash: $ctx['cash'],
+            committed: (int) $outlook['committed'],
+            income: (int) $outlook['income'],
+            habit: (int) $outlook['training'],
+            spend: 0,
+            seasonStart: SeasonStart::cash($ctx['ledger'], $ctx['weekends']),
+            locked: $locked,
+            energyCap: max(0, min(EnergyModel::HARD_MAX, $energyCap)),
+            usualCtr: $ctx['usual_ctr'],
+            raced: RacedCars::from(
+                $now,
+                $ctx['earned'],
+                $ctx['run'],
+                $this->history->forSeason($ctx['user'], $ctx['season'] - 1),
+                self::heldFrom($ctx['objectives'], $raceNb),
+            ),
+            racePrize: PrizeTable::at($division, $numbers['projected_pos'] ?? $numbers['pos'] ?? 0)
+                * (int) (($numbers['projected_pos'] ?? $numbers['pos']) !== null),
+            session: $this->session($c, $division, $tested, $asked),
+            // Laps set on the Cockpit after a session has run are the manager's own extra ones.
+            testing: $tested && $testing !== 'skip' ? 'do' : $testing,
+            smoking: $choices['smoke'] ?? null,
+            raised: SeasonObjective::nearRelegation($numbers['projected_pos'], $numbers['relegation_pos']),
+            levelsLast: $division !== 'Rookie',
+            bonus: $ctx['every_race'] ? self::FULL_SEASON_BONUS : 0,
+        );
+    }
+
+    /**
+     * The testing session on offer: the laps set on the Cockpit, or all GPRO still allows. Null when none can run,
+     * and once one has run unless the manager set more laps.
+     *
+     * @param array<string, mixed> $c
+     * @return ?array{rates: array<string, float>, laps: int, asked: bool, cost: int}
+     */
+    private function session(array $c, string $division, bool $tested, int $asked): ?array
+    {
+        $track = self::stringOrNull($c['testing_track'] ?? null);
+        $left = self::intOrNull($c['testing_laps_left'] ?? null) ?? self::SESSION_LAPS;
+        $laps = min($left, $asked > 0 ? $asked : self::SESSION_LAPS);
+        if (
+            $track === null
+            || !(bool) ($c['testing_open'] ?? false)
+            || self::list($c['testing_targets'] ?? null) === []
+            || $division === 'Rookie'
+            || $laps <= 0
+            || ($tested && $asked === 0)
+        ) {
+            return null;
+        }
+
+        $wear = $this->wear->testingWearRates(
+            ['id' => 0, 'name' => $track],
+            self::arr($c['car'] ?? null),
+            self::arr($c['driver'] ?? null),
+        );
+        if (!isset($wear['parts'])) {
+            return null;
+        }
+
+        return [
+            'rates' => array_map(static fn (array $part): float => (float) $part['per_lap'], $wear['parts']),
+            'laps' => $laps,
+            'asked' => $asked > 0,
+            // GPRO charges a session once a race, however many stints it is run in.
+            'cost' => $tested ? 0 : WeekendSolver::SESSION_COST,
+        ];
+    }
+
+    /**
+     * The calendar's races with what each track asks of the car and what a point of Clear Track Risk buys there.
+     *
+     * @param list<Round> $rounds
+     * @param array<int, ?Demand> $demands
+     * @return list<Race>
+     */
+    private function races(int $season, array $rounds, array $demands, string $division): array
+    {
+        $gap = $this->placeGap($season);
+
+        return array_map(function (array $round) use ($gap, $demands, $division): array {
+            $track = $round['track_name'] === null ? null : $this->tracks->findByName($round['track_name']);
+            $laps = (int) ($track['laps'] ?? 0);
+
+            return $round + [
+                'demand' => $demands[$round['race']] ?? null,
+                'laps' => $laps,
+                'pace' => $track === null ? 0.0 : CtrPace::secondsPerPointPerLap(
+                    (float) ($track['lap_length'] ?? 0.0),
+                    (float) ($track['avg_speed'] ?? 0.0),
+                    $this->ctrGainFraction,
+                ),
+                'seconds_per_place' => $gap->secondsPerPlace($division, $laps),
+            ];
+        }, $rounds);
+    }
+
+    /**
+     * What the Engineer's plan does with each part at the Cockpit's own risk and laps, for its swap card. Of the
+     * plan's ways to run the weekend it reads the one the slider asks for, with a test or without, and nothing smoking:
+     * the card is about what to fit. Null when the season can't be planned.
+     *
+     * @param array<string, mixed> $c Cockpit's already-computed values
+     * @return ?array{picks: array<string, array{level: int, kind: string, cost: int}>, why: string}
+     */
+    public function swapPicks(int $userId, array $c): ?array
+    {
+        $ctx = $this->context($userId, $c);
+        $rounds = $this->rounds($c);
+        $energy = $this->energyCap($ctx, $rounds, $c);
+        $choices = $this->choicesFor($userId, $ctx['season'], $ctx['raceNb']);
+        $weekend = $this->plannedSeason($ctx, $c, $rounds, $energy['cap'], false, $choices)['weekend'];
+        if ($weekend === null) {
+            return null;
+        }
+
+        $testing = self::floats($c['training_wear'] ?? null);
+        $options = $weekend['advice']->options;
+        $plan = $options[WeekendSolver::best($options, array_sum($testing) > 0 ? 'do' : 'skip', 'skip')];
+        $solver = $this->weekendPlanner->reopen($weekend['advice'], $plan);
+        $picks = [];
+        foreach (array_keys($weekend['advice']->problem->parts) as $part) {
+            $step = $solver->swapAt($plan, $part, (int) ($c['ctr'] ?? 0), $testing[$part] ?? 0.0);
+            if ($step['kind'] !== 'keep') {
+                $picks[$part] = ['level' => $step['level'], 'kind' => $step['kind'], 'cost' => $step['cost']];
+            }
+        }
+
+        return [
+            'picks' => $picks,
+            'why' => $weekend['advice']->problem->promoting()
+                ? 'Most places the season can pay for'
+                : 'Keeps the car as strong over the season for the least money',
+        ];
     }
 
     /**
@@ -494,25 +670,6 @@ class RaceEngineerService
         ] + $c;
     }
 
-    /**
-     * The season a swap is judged over, built the way the engineer builds its plan but never saved. Null when
-     * the plan can't be built (costs, calendar or next-race wear unknown).
-     *
-     * @param array<string, mixed> $c Cockpit's already-computed values
-     */
-    public function swapSeason(int $userId, array $c): ?SwapSeason
-    {
-        $ctx = $this->context($userId, $c);
-        $rounds = $this->rounds($c);
-        $basis = $this->planBasis($ctx['outlook'], $ctx['raceNb'], $rounds, $c);
-        if ($basis === null) {
-            return null;
-        }
-        $policy = $this->policy($ctx, $basis, $c, $this->energyCap($ctx, $rounds, $c));
-
-        return $this->swapSeasonFrom($ctx, $this->plan($ctx, $basis, $policy), $basis, $c);
-    }
-
     public function pin(int $userId, int $season, string $value): bool
     {
         if ($value === self::AUTO) {
@@ -534,7 +691,7 @@ class RaceEngineerService
     {
         if (
             $this->choices === null
-            || !in_array($item, ['testing', 'training'], true)
+            || !in_array($item, WeekendChoiceRepository::ITEMS, true)
             || !in_array($choice, ['do', 'skip', 'clear'], true)
             || $season < 1
             || $race < 1
@@ -553,7 +710,7 @@ class RaceEngineerService
     }
 
     /**
-     * @return array{testing?: string, training?: string}
+     * @return Choices
      */
     public function choicesFor(int $userId, int $season, int $race): array
     {
@@ -588,6 +745,10 @@ class RaceEngineerService
                 $outlookWeekends = $this->weekends->forSeason($userId, $season - 1);
             }
         }
+        $run = $this->history->forSeason($userId, $season);
+        // The Clear Track Risk the income was earned at: a different one earns more or less.
+        $earned = $seasonLedger === [] ? $this->history->forSeason($userId, $season - 1) : $run;
+        $risks = array_filter(array_column($earned, 'clear_dry_risk'), is_numeric(...));
         $racesLeft = max(0, SeasonObjective::RACES - $racesRun);
         $outlook = self::atSignedTyreCost(
             CashOutlook::from(
@@ -610,8 +771,17 @@ class RaceEngineerService
             ($c['division'] ?? null) === 'Elite',
             ($c['division'] ?? null) === 'Rookie',
         );
+        $objective = SeasonObjective::inForce($proposal, $this->pins->find($userId, $season));
+        $objectives = [];
+        foreach (self::arr($this->budgets->find($userId, $season)['plan']['objectives'] ?? null) as $race => $kept) {
+            if (is_string($kept)) {
+                $objectives[(int) $race] = $kept;
+            }
+        }
+        $objectives[$raceNb] = $objective['objective'] ?? SeasonObjective::STAY;
 
         return [
+            'user' => $userId,
             'season' => $season,
             'raceNb' => $raceNb,
             'cash' => $cash,
@@ -619,8 +789,29 @@ class RaceEngineerService
             'ledger' => $seasonLedger,
             'outlook_ledger' => $outlookLedger,
             'outlook' => $outlook,
-            'objective' => SeasonObjective::inForce($proposal, $this->pins->find($userId, $season)),
+            'usual_ctr' => $risks === [] ? 0.0 : array_sum($risks) / count($risks),
+            'earned' => $earned,
+            'run' => $run,
+            'objectives' => $objectives,
+            'every_race' => count($run) >= $raceNb - 1,
+            'objective' => $objective,
         ];
+    }
+
+    /**
+     * The race Stay has held the car from: the one after the last that was run to be promoted.
+     *
+     * @param array<int, string> $objectives
+     */
+    private static function heldFrom(array $objectives, int $raceNb): int
+    {
+        for ($race = $raceNb - 1; $race >= 1; $race--) {
+            if (($objectives[$race] ?? null) === SeasonObjective::PROMOTE) {
+                return $race + 1;
+            }
+        }
+
+        return 1;
     }
 
     /**
@@ -659,9 +850,9 @@ class RaceEngineerService
      * The outlook with every race's tyre line at the signed price. Before race 1 the ledger still carries
      * last season's supplier, and the contract is paid from the first race on.
      *
-     * @param array{known: bool, committed: ?int, income: ?int, free_cash: ?int, end_committed: ?int} $outlook
+     * @param Outlook $outlook
      * @param list<array<string, mixed>> $ledger
-     * @return array{known: bool, committed: ?int, income: ?int, free_cash: ?int, end_committed: ?int}
+     * @return Outlook
      */
     private static function atSignedTyreCost(array $outlook, ?int $cost, array $ledger, int $racesLeft): array
     {
@@ -676,177 +867,31 @@ class RaceEngineerService
             'income' => $outlook['income'],
             'free_cash' => (int) $outlook['free_cash'] - $extra * $racesLeft,
             'end_committed' => (int) $outlook['end_committed'] - $extra * $racesLeft,
+            'training' => $outlook['training'],
         ];
     }
 
     /**
      * @param Context $ctx
-     * @param Plan $plan
-     * @param PlanBasis $basis
-     * @param array<string, mixed> $c
-     */
-    private function swapSeasonFrom(array $ctx, array $plan, array $basis, array $c): SwapSeason
-    {
-        return new SwapSeason(
-            $ctx['objective']['objective'] ?? SeasonObjective::STAY,
-            $plan,
-            $basis['rounds'],
-            $this->demands($c),
-            $basis['parts'],
-            $basis['prices'],
-            $basis['driverFactor'],
-            $ctx['cash'],
-            (int) $ctx['outlook']['committed'],
-            (int) $ctx['outlook']['income'],
-            StrengthFloor::fromGroup(
-                GroupStanding::car(self::arr($c['money_levels'] ?? null), self::arr($c['menu'] ?? null)),
-            ),
-        );
-    }
-
-    /**
-     * The season-long level for each of $names swapped before the next race, judged at the plan's CTR.
-     * A part the picker can't judge is left out.
-     *
-     * @param list<string> $names
-     * @param Plan $plan
-     * @param array<string, mixed> $c
-     * @return list<SwapPick>
-     */
-    private function picksFor(array $names, array $plan, SwapSeason $season, array $c): array
-    {
-        $parts = $this->wearParts($c);
-        $trackPha = self::pha($c['track_pha'] ?? null);
-        $carPha = self::pha($c['car_pha'] ?? null);
-        if ($parts === null || $trackPha === null || $carPha === null) {
-            return [];
-        }
-
-        $adviseParts = [];
-        foreach ($parts as $label => $part) {
-            $start = (int) $part['start'];
-            $end = $this->endAt($part, $season->driverFactor, $plan['ctr']);
-            $adviseParts[(string) $label] = [
-                'level' => (int) $part['level'],
-                'start' => $start,
-                'est' => $end - $start,
-                'end' => $end,
-                'track_base' => (float) $part['track_base'],
-            ];
-        }
-        return $this->picksAt(
-            self::flagged($names, $adviseParts),
-            $adviseParts,
-            $season,
-            $trackPha,
-            $carPha,
-            $c,
-        );
-    }
-
-    /**
-     * The swap advisor's season picks for $flagged, judged at the plan's CTR over $season.
-     *
-     * @param list<array{part: string, level: int, start: int, est: float, end: float}> $flagged
-     * @param array<string, array{level: int, start: int, est: float, end: float, track_base: float}> $adviseParts
-     * @param array{power: float, handling: float, acceleration: float} $trackPha
-     * @param array{power: float, handling: float, acceleration: float} $carPha
-     * @param array<string, mixed> $c
-     * @return list<SwapPick>
-     */
-    private function picksAt(
-        array $flagged,
-        array $adviseParts,
-        SwapSeason $season,
-        array $trackPha,
-        array $carPha,
-        array $c,
-    ): array {
-        if ($flagged === []) {
-            return [];
-        }
-
-        $advice = $this->swapAdvisor->advise(
-            $flagged,
-            self::arr($c['car'] ?? null),
-            $adviseParts,
-            self::arr($c['driver'] ?? null),
-            $trackPha,
-            $carPha,
-            $season->plan['ctr'],
-            self::ints($c['group_car_levels'] ?? null),
-            $season->cash,
-            self::floats($c['training_wear'] ?? null),
-            $season,
-        );
-
-        $picks = [];
-        foreach ($advice as $label => $entry) {
-            $pick = $entry['season_pick'];
-            if ($pick !== null) {
-                $picks[] = [
-                    'part' => (string) $label,
-                    'level' => $pick['level'],
-                    'kind' => $pick['kind'],
-                    'cost' => $pick['cost'],
-                    'net_cost' => $pick['net_cost'],
-                    'reason' => $pick['reason'],
-                    'start' => $pick['start'],
-                    'price' => $pick['price'],
-                ];
-            }
-        }
-
-        return $picks;
-    }
-
-    /**
-     * @param list<string> $names
-     * @param array<string, array{level: int, start: int, est: float, end: float, track_base: float}> $parts
-     * @return list<array{part: string, level: int, start: int, est: float, end: float}>
-     */
-    private static function flagged(array $names, array $parts): array
-    {
-        $flagged = [];
-        foreach ($names as $name) {
-            $part = $parts[$name] ?? null;
-            if ($part !== null) {
-                $flagged[] = [
-                    'part' => $name,
-                    'level' => $part['level'],
-                    'start' => $part['start'],
-                    'est' => $part['est'],
-                    'end' => $part['end'],
-                ];
-            }
-        }
-
-        return $flagged;
-    }
-
-    /**
-     * @param InForce $objective
-     * @param array{known: bool, committed: ?int, income: ?int, free_cash: ?int, end_committed: ?int} $outlook
      * @param list<Round> $rounds
+     * @param ?Weekend $weekend
      * @param ?Plan $plan
      * @param array<string, mixed> $c
      * @param bool $carLocked This race's car update is spent: nothing can be swapped before the race.
      * @param EnergyCap $energy
-     * @param array{testing?: string, training?: string} $choices
+     * @param Choices $choices
      */
     private function inputs(
-        array $objective,
-        array $outlook,
-        int $cash,
-        int $raceNb,
+        array $ctx,
         array $rounds,
+        ?array $weekend,
         ?array $plan,
         array $c,
         bool $carLocked,
         array $energy,
         array $choices,
-        int $season,
     ): EngineerInputs {
+        ['objective' => $objective, 'season' => $season, 'raceNb' => $raceNb] = $ctx;
         $parts = $this->wearParts($c);
         /** @var ?WearAdvice $wearAdvice */
         $wearAdvice = self::arrOrNull($c['wear_advice'] ?? null);
@@ -878,8 +923,8 @@ class RaceEngineerService
 
         return new EngineerInputs(
             objective: $objective,
-            outlook: $outlook,
-            cash: $cash,
+            outlook: $ctx['outlook'],
+            cash: $ctx['cash'],
             currentCtr: (int) ($c['ctr'] ?? 0),
             ctrCeiling: $ceiling,
             pushAdvice: $this->pushAdvice($c, $rounds, $raceNb),
@@ -887,9 +932,8 @@ class RaceEngineerService
             forcedSwapCost: $this->forcedSwapCost($forced, self::arrOrNull($c['swap_plan'] ?? null)),
             trainingPick: $pick,
             testingTarget: $target,
-            testingOpen: (bool) ($c['testing_open'] ?? false),
             testingTrack: is_string($testingTrack) && $testingTrack !== '' ? $testingTrack : null,
-            testingCost: RaceEngineer::TESTING_SESSION_COST,
+            testingCost: WeekendSolver::SESSION_COST,
             risk: $this->risk(
                 $driver,
                 $track,
@@ -905,7 +949,6 @@ class RaceEngineerService
                 self::arr($c['menu'] ?? null),
                 $objective['objective'] ?? SeasonObjective::STAY,
             ),
-            carStanding: GroupStanding::car(self::arr($c['money_levels'] ?? null), self::arr($c['menu'] ?? null)),
             testingLaps: (int) ($c['training_laps'] ?? 0),
             division: self::stringOrNull($c['division'] ?? null),
             carUpdated: $carLocked,
@@ -917,10 +960,19 @@ class RaceEngineerService
             energyStart: $energy['start'],
             trainingChoice: $choices['training'] ?? null,
             testingChoice: $choices['testing'] ?? null,
+            testingGate: TestingGate::decide(
+                (bool) ($c['testing_open'] ?? false) && $target !== null,
+                self::stringOrNull($c['division'] ?? null),
+                $this->carWear($c),
+            ),
             season: $season,
             race: $raceNb,
             unknownTrack: $parts === null && $track === null && $trackName !== '' ? TrackName::base($trackName) : null,
             carWear: $this->carWear($c),
+            weekend: $weekend['advice'] ?? null,
+            course: $weekend['driver'] ?? null,
+            staffCourse: $weekend['staff'] ?? null,
+            staffTrained: OfficeFlags::done($office, 'doneStaffTrain'),
         );
     }
 
@@ -991,26 +1043,6 @@ class RaceEngineerService
         return $advice === null || !$advice['finances_known']
             ? 0
             : $advice['cost'] - CashOutlook::latestTyreCost($ledger);
-    }
-
-    /**
-     * The plan with every race paying $extra more for tyres, and the envelope what that leaves: the contract
-     * is signed before anything the envelope buys.
-     *
-     * @param Plan $plan
-     * @return Plan
-     */
-    private static function payingTyreExtra(array $plan, int $extra): array
-    {
-        if ($extra === 0) {
-            return $plan;
-        }
-        foreach ($plan['rows'] as $i => $row) {
-            $plan['rows'][$i]['balance'] = $row['balance'] - $extra * ($i + 1);
-        }
-        $plan['envelope'] = max(0, CtrPlanner::headroom($plan['rows'], $plan['cushion'], $plan['target']));
-
-        return $plan;
     }
 
     /**
@@ -1118,8 +1150,9 @@ class RaceEngineerService
             'rows' => $plan['rows'],
             'cushion' => $plan['cushion'],
             'target' => $plan['target'],
-            'envelope' => max(0, (int) $plan['envelope']),
-            'spare' => RaceEngineer::spare($inputs),
+            // Giving up this weekend's upgrades would pay for a driver too; what is spare without that is less.
+            'envelope' => $plan['envelope'] + $plan['upgrades'],
+            'spare' => $plan['envelope'],
         ];
     }
 
@@ -1326,16 +1359,6 @@ class RaceEngineerService
     }
 
     /**
-     * @param array{level: int, start: int|float, track_base: int|float, training?: int|float} $part
-     */
-    private function endAt(array $part, float $driverFactor, int $ctr): float
-    {
-        $raceWear = $this->wear->raceWear((float) $part['track_base'], (int) $part['level'], $driverFactor, $ctr);
-
-        return (float) $part['start'] + (float) ($part['training'] ?? 0) + round($raceWear, 1);
-    }
-
-    /**
      * @param array<string, mixed> $c
      * @return ?array<string, array{level: int, start: int|float, track_base: int|float, training?: int|float}>
      */
@@ -1377,67 +1400,6 @@ class RaceEngineerService
     }
 
     /**
-     * What the plan is built from, shared with the upgrade ranking so both price the same races, parts and
-     * prices. Null unless the budget can be forecast: costs known, parts known, a race left, the calendar's
-     * first remaining round being the next race, and its track wear known for every part. Otherwise the
-     * engineer falls back to the safety CTR.
-     *
-     * @param array{known: bool, committed: ?int, income: ?int, free_cash: ?int, end_committed: ?int} $outlook
-     * @param list<Round> $rounds
-     * @param array<string, mixed> $c
-     * @return ?PlanBasis
-     */
-    private function planBasis(array $outlook, int $raceNb, array $rounds, array $c): ?array
-    {
-        $parts = $this->wearParts($c);
-        if (!$outlook['known'] || $parts === null || $raceNb < 1 || $raceNb > SeasonObjective::RACES) {
-            return null;
-        }
-
-        $remaining = array_values(array_filter(
-            $rounds,
-            static fn (array $round): bool => $round['race'] >= $raceNb,
-        ));
-        // The first round must be the next race itself: a calendar gap would price the wrong track.
-        if (($remaining[0]['race'] ?? null) !== $raceNb) {
-            return null;
-        }
-        $nextBase = $remaining[0]['base'];
-        if ($nextBase === null || array_diff_key($parts, $nextBase) !== []) {
-            return null;
-        }
-
-        return [
-            'rounds' => $remaining,
-            'parts' => $parts,
-            'prices' => $this->planner->partPrices(self::arr($c['car'] ?? null)),
-            'driverFactor' => $this->wear->driverFactor(self::arr($c['driver'] ?? null)),
-        ];
-    }
-
-    /**
-     * @param Context $ctx
-     * @param PlanBasis $basis
-     * @return Plan
-     */
-    private function plan(array $ctx, array $basis, CtrPolicy $policy, bool $carLocked = false): array
-    {
-        return $this->ctrPlanner->plan(
-            $ctx['objective']['objective'] ?? SeasonObjective::STAY,
-            $basis['rounds'],
-            $basis['parts'],
-            $basis['prices'],
-            $basis['driverFactor'],
-            $ctx['cash'],
-            (int) $ctx['outlook']['committed'],
-            (int) $ctx['outlook']['income'],
-            SeasonStart::cash($ctx['ledger'], $ctx['weekends']),
-            $carLocked,
-            $policy,
-        );
-    }
-
-    /**
      * The highest CTR the driver's energy allows at the next race, from the office's energy and Q2 flag. A model
      * that fails to load falls back to the estimate table rather than costing the card its CTR line.
      *
@@ -1474,61 +1436,6 @@ class RaceEngineerService
         return $model->cap($driEnergy, $q2Done, $laps, $stamina, $division);
     }
 
-    /**
-     * What a CTR point is worth over the rest of the season: the lap time it buys back on each remaining track,
-     * in places at the division's gap per place, priced at the division's prize per place. A round whose track
-     * row is missing or has no lap time adds nothing.
-     *
-     * @param Context $ctx
-     * @param PlanBasis $basis
-     * @param array<string, mixed> $c
-     * @param EnergyCap $energy
-     */
-    private function policy(array $ctx, array $basis, array $c, array $energy): CtrPolicy
-    {
-        $division = self::stringOrNull($c['division'] ?? null);
-        $gap = $this->placeGap($ctx['season']);
-
-        $places = 0.0;
-        $placesNext = null;
-        $paceKnown = false;
-        foreach ($basis['rounds'] as $round) {
-            $track = $round['track_name'] === null ? null : $this->tracks->findByName($round['track_name']);
-            $laps = (int) ($track['laps'] ?? 0);
-            $secondsPerPlace = $gap->secondsPerPlace($division, $laps);
-            if ($track === null || $laps <= 0 || $secondsPerPlace <= 0.0) {
-                continue;
-            }
-            $seconds = CtrPace::secondsPerPointPerLap(
-                (float) ($track['lap_length'] ?? 0.0),
-                (float) ($track['avg_speed'] ?? 0.0),
-                $this->ctrGainFraction,
-            ) * $laps;
-            if ($seconds <= 0.0) {
-                continue;
-            }
-            $perPoint = $seconds / $secondsPerPlace;
-            $places += $perPoint;
-            $paceKnown = true;
-            // The places a race quote the first race with pace figures: the next race may have none.
-            $placesNext ??= $perPoint;
-        }
-
-        $numbers = $ctx['objective']['numbers'];
-        $perPlace = PrizeTable::perPlace($division);
-
-        return new CtrPolicy(
-            $energy['cap'],
-            $energy['estimate'],
-            $energy['start'],
-            (int) round($places * $perPlace),
-            $placesNext ?? 0.0,
-            // Without a prize per place (no or unknown division) the pace is worth nothing to weigh.
-            $paceKnown && $perPlace > 0,
-            CtrPolicy::safetyFor($numbers['projected_pos'], $numbers['relegation_pos']),
-        );
-    }
-
     private function placeGap(int $season): PlaceGap
     {
         try {
@@ -1541,19 +1448,17 @@ class RaceEngineerService
     }
 
     /**
-     * When each forced or stuck part reaches 100 % at the CTR the card shows, what its smoke costs in places
-     * and in an expected break, and what fitting it a race later saves over the season. A failure costs the
-     * card only its smoke quotes.
+     * Without a plan: when each forced or stuck part reaches 100 % at the CTR the card shows, and what its smoke
+     * costs in places and in an expected break. A failure costs the card only its smoke quotes.
      *
      * @param Context $ctx
-     * @param ?PlanBasis $basis
      * @param array<string, mixed> $c
      * @return array<string, SmokeQuote>
      */
-    private function smokeQuotes(array $ctx, EngineerInputs $inputs, ?array $basis, array $c): array
+    private function smokeQuotes(array $ctx, EngineerInputs $inputs, array $c): array
     {
         try {
-            return $this->quoteSmoke($ctx, $inputs, $basis, $c);
+            return $this->quoteSmoke($ctx, $inputs, $c);
         } catch (\Throwable $e) {
             error_log('[Engineer] ' . $e::class);
 
@@ -1563,11 +1468,10 @@ class RaceEngineerService
 
     /**
      * @param Context $ctx
-     * @param ?PlanBasis $basis
      * @param array<string, mixed> $c
      * @return array<string, SmokeQuote>
      */
-    private function quoteSmoke(array $ctx, EngineerInputs $inputs, ?array $basis, array $c): array
+    private function quoteSmoke(array $ctx, EngineerInputs $inputs, array $c): array
     {
         $parts = $this->wearParts($c);
         $name = self::stringOrNull($c['track_name'] ?? null);
@@ -1577,13 +1481,9 @@ class RaceEngineerService
             return [];
         }
 
-        $plan = $inputs->plan;
-        /** @var list<array{part: string}> $forced */
-        $forced = $plan === null ? $inputs->wearAdvice['swap'] ?? [] : $plan['rows'][0]['replaced'];
-        $names = array_values(array_unique([...array_column($forced, 'part'), ...$inputs->stuckSmoke]));
-        $ctr = $plan === null
-            ? min($inputs->ctrCeiling ?? $inputs->currentCtr, $inputs->energyCap ?? 100)
-            : $plan['ctr'];
+        $forced = array_column($inputs->wearAdvice['swap'] ?? [], 'part');
+        $names = array_values(array_unique([...$forced, ...$inputs->stuckSmoke]));
+        $ctr = min($inputs->ctrCeiling ?? $inputs->currentCtr, $inputs->energyCap ?? 100);
 
         $division = self::stringOrNull($c['division'] ?? null);
         $pace = CtrPace::secondsPerPointPerLap(
@@ -1599,7 +1499,6 @@ class RaceEngineerService
 
         $driverFactor = $this->wear->driverFactor(self::arr($c['driver'] ?? null));
         $advice = self::arr($c['swap_advice'] ?? null);
-        $last = $basis !== null && count($basis['rounds']) === 1;
         $quotes = [];
         foreach ($names as $part) {
             $row = $parts[$part] ?? null;
@@ -1616,17 +1515,7 @@ class RaceEngineerService
                 'risk' => $risk,
                 'start' => $start,
                 'price' => $priced ? SmokeCost::price($risk, $pace, $secondsPerPlace, $perPlace, $prize) : null,
-                'saving' => $basis === null || !isset($basis['parts'][$part]) ? null : SmokeDeferral::saving(
-                    new SeasonBudget($this->wear),
-                    $basis['rounds'],
-                    $part,
-                    $basis['parts'][$part],
-                    $basis['prices'][$part] ?? null,
-                    $basis['driverFactor'],
-                    $ctr,
-                ),
                 'cost' => self::recommendedCost($advice[$part] ?? null),
-                'last' => $last,
             ];
         }
 
@@ -1645,163 +1534,6 @@ class RaceEngineerService
         }
 
         return null;
-    }
-
-    /**
-     * The plan with its upgrade ranking. What the card's season picks, optional swaps, training and testing take
-     * out of the envelope ($inputs carries the plan and the picks) is paid before any upgrade, and a part with
-     * a pick is not ranked. A failing ranking costs the card only its upgrades line.
-     *
-     * @param Plan $plan
-     * @param InForce $objective
-     * @param array{known: bool, committed: ?int, income: ?int, free_cash: ?int, end_committed: ?int} $outlook
-     * @param PlanBasis $basis
-     * @param array<string, mixed> $c
-     * @return Plan
-     */
-    private function withUpgrades(
-        array $plan,
-        EngineerInputs $inputs,
-        array $objective,
-        array $outlook,
-        int $cash,
-        array $basis,
-        array $c,
-    ): array {
-        try {
-            $plan['upgrades'] = $this->ranker->rank(
-                $plan,
-                $basis['rounds'],
-                $this->demands($c),
-                $basis['parts'],
-                $basis['prices'],
-                array_diff_key(
-                    $this->planner->upgradeOptions(self::arr($c['car'] ?? null)),
-                    array_flip(array_column([...$inputs->swapPicks, ...$inputs->unlockPicks], 'part')),
-                ),
-                $basis['driverFactor'],
-                $cash,
-                (int) $outlook['committed'],
-                (int) $outlook['income'],
-                $plan['envelope'] - RaceEngineer::upgradeBudget($inputs),
-            );
-        } catch (\Throwable $e) {
-            error_log('[Engineer] ' . $e::class);
-        }
-
-        return $plan;
-    }
-
-    /**
-     * The plan again on the car as it will be once the manager buys what the card advises this race: each
-     * replaced part at its pick's level (or its own level without one), every unlock swap, and the recommended
-     * upgrade, each new at 0 % except a free downgrade, which keeps the wear GPRO reports for it. Planned with
-     * the update spent, as the next render will plan it, so the CTR holds when the advice is followed. The CTR,
-     * its targets and the rows come from that car; the picks, swaps, push and upgrades stay pass 1's, and so does
-     * the card's first row, whose replacements the parts line names. The saved plan's first row lists the batch at
-     * what each part costs, and its envelope is the second pass's own, so both reconcile with balances already net
-     * of the batch. The card's envelope adds back what the lines draw for the batch, so they still draw it from the
-     * envelope they are shown.
-     *
-     * @param Context $ctx
-     * @param Plan $plan
-     * @param PlanBasis $basis
-     * @param array<string, mixed> $c
-     * @param EnergyCap $energy
-     * @return array{card: Plan, saved: Plan}
-     */
-    private function afterTheUpdate(
-        array $ctx,
-        array $plan,
-        array $basis,
-        EngineerInputs $inputs,
-        array $c,
-        array $energy,
-        int $tyreExtra,
-    ): array {
-        $picks = array_column([...$inputs->swapPicks, ...$inputs->unlockPicks], null, 'part');
-        $batch = [];
-        foreach ($plan['rows'][0]['replaced'] as $swap) {
-            $part = $swap['part'];
-            $batch[$part] = isset($picks[$part]) ? self::bought($picks[$part]) : [
-                'level' => $basis['parts'][$part]['level'],
-                'start' => 0.0,
-                'price' => $basis['prices'][$part] ?? null,
-                'spend' => $swap['cost'],
-            ];
-        }
-        foreach ($picks as $part => $pick) {
-            $batch[$part] ??= self::bought($pick);
-        }
-        $upgrade = RaceEngineer::recommendedUpgrade($inputs);
-        if ($upgrade !== null) {
-            $batch[$upgrade['part']] = [
-                'level' => $upgrade['to'],
-                'start' => 0.0,
-                'price' => $upgrade['price'],
-                'spend' => $upgrade['price'],
-            ];
-        }
-        if ($batch === []) {
-            return ['card' => $plan, 'saved' => $plan];
-        }
-
-        $updated = $basis;
-        $spend = 0;
-        foreach ($batch as $part => $buy) {
-            $spend += $buy['spend'];
-            if (isset($updated['parts'][$part])) {
-                $updated['parts'][$part] = ['level' => $buy['level'], 'start' => $buy['start']]
-                    + $updated['parts'][$part];
-                $updated['prices'][$part] = $buy['price'];
-            }
-        }
-        $after = ['cash' => $ctx['cash'] - $spend] + $ctx;
-        $second = self::payingTyreExtra(
-            $this->plan($after, $updated, $this->policy($after, $updated, $c, $energy), true),
-            $tyreExtra,
-        );
-
-        $merged = $plan;
-        unset($merged['infeasible']);
-        foreach (self::FROM_PASS_TWO as $key) {
-            if (array_key_exists($key, $second)) {
-                $merged[$key] = $second[$key];
-            }
-        }
-        $merged['rows'][0] = ['replaced' => $plan['rows'][0]['replaced'], 'repairs' => $plan['rows'][0]['repairs']]
-            + $second['rows'][0];
-        // Locked, the second pass can't push: the swap pass 1 buys stays a push.
-        $merged['mode'] = match (true) {
-            $second['mode'] === 'short' => 'short',
-            $plan['mode'] === 'push' => 'push',
-            default => $second['mode'],
-        };
-
-        $bought = [];
-        foreach ($batch as $part => $buy) {
-            $bought[] = ['part' => $part, 'cost' => $buy['spend']];
-        }
-        $saved = $merged;
-        $saved['rows'][0] = ['replaced' => $bought, 'repairs' => $spend] + $second['rows'][0];
-        $merged['envelope'] = $second['envelope'] + RaceEngineer::pickSpend($inputs)
-            + max(0, $upgrade['net_cost'] ?? 0);
-
-        return ['card' => $merged, 'saved' => $saved];
-    }
-
-    /**
-     * @param SwapPick $pick
-     * @return array{level: int, start: float, price: ?int, spend: int}
-     */
-    private static function bought(array $pick): array
-    {
-        return [
-            'level' => $pick['level'],
-            'start' => $pick['kind'] === 'free_downgrade' ? $pick['start'] : 0.0,
-            'price' => $pick['price'],
-            'spend' => $pick['cost'],
-        ];
     }
 
     /**
@@ -1934,14 +1666,13 @@ class RaceEngineerService
      * line: no track row, no weather yet, or no boost coefficient. A failure costs the card only this line.
      *
      * @param Context $ctx
-     * @param ?PlanBasis $basis
      * @param array<string, mixed> $c
      * @return ?BoostAdvice
      */
-    private function boostAdvice(array $ctx, EngineerInputs $inputs, ?array $basis, array $c, bool $locked): ?array
+    private function boostAdvice(array $ctx, EngineerInputs $inputs, array $c): ?array
     {
         try {
-            return $this->adviseBoost($ctx, $inputs, $basis, $c, $locked);
+            return $this->adviseBoost($ctx, $inputs, $c);
         } catch (\Throwable $e) {
             error_log('[Engineer] ' . $e::class);
 
@@ -1951,11 +1682,10 @@ class RaceEngineerService
 
     /**
      * @param Context $ctx
-     * @param ?PlanBasis $basis
      * @param array<string, mixed> $c
      * @return ?BoostAdvice
      */
-    private function adviseBoost(array $ctx, EngineerInputs $inputs, ?array $basis, array $c, bool $locked): ?array
+    private function adviseBoost(array $ctx, EngineerInputs $inputs, array $c): ?array
     {
         $name = self::stringOrNull($c['track_name'] ?? null);
         $track = $name === null ? null : $this->tracks->findByName($name);
@@ -1985,10 +1715,8 @@ class RaceEngineerService
             $this->placeGap($ctx['season'])->secondsPerPlace($division, $laps),
             $rating,
         );
-        $perPlace = PrizeTable::perPlace($division);
 
         $parts = $this->wearParts($c);
-        $most = true;
         if ($parts === null) {
             $choice = [
                 'stints' => BoostPlanner::MAX_STINTS,
@@ -1997,24 +1725,16 @@ class RaceEngineerService
                 'cost' => 0,
                 'blocked' => null,
             ];
-        } elseif ($plan !== null && $basis !== null) {
-            $numbers = $ctx['objective']['numbers'];
-            $most = ($ctx['objective']['objective'] ?? SeasonObjective::STAY) !== SeasonObjective::STAY
-                || CtrPolicy::safetyFor($numbers['projected_pos'], $numbers['relegation_pos']);
+        } elseif ($inputs->weekend !== null) {
+            $problem = $inputs->weekend->problem;
             $choice = $this->boostPlanner->plan(
-                $most,
-                $basis['rounds'],
-                $basis['parts'],
-                $basis['prices'],
-                $basis['driverFactor'],
-                $ctr,
-                $locked,
+                $this->weekendPlanner->reopen($inputs->weekend),
+                $inputs->weekend->plan(),
+                $problem->races[0]['base'] ?? [],
+                $problem->driverFactor,
                 $laps,
-                array_column($plan['rows'], 'balance'),
-                $plan['cushion'],
-                $plan['target'],
                 $places,
-                (int) round($places * $perPlace),
+                (int) round($places * $inputs->weekend->plan()['place_now']),
             );
         } else {
             $driverFactor = $this->wear->driverFactor(self::arr($c['driver'] ?? null));
@@ -2028,8 +1748,8 @@ class RaceEngineerService
                 (float) $coeff,
             ),
             'weighed' => $parts !== null,
-            'most' => $most,
-            'pace_known' => $places > 0.0 && $perPlace > 0,
+            'most' => $inputs->weekend === null,
+            'pace_known' => $places > 0.0 && PrizeTable::perPlace($division) > 0,
             'hard_to_pass' => BoostPlanner::hardToPass($rating),
         ];
     }
@@ -2077,33 +1797,6 @@ class RaceEngineerService
     {
         /** @var list<array<string, mixed>> */
         return is_array($value) ? array_values(array_filter($value, 'is_array')) : [];
-    }
-
-    /**
-     * @return ?array{power: float, handling: float, acceleration: float}
-     */
-    private static function pha(mixed $value): ?array
-    {
-        if (!is_array($value)) {
-            return null;
-        }
-        $out = [];
-        foreach (['power', 'handling', 'acceleration'] as $key) {
-            if (!is_numeric($value[$key] ?? null)) {
-                return null;
-            }
-            $out[$key] = (float) $value[$key];
-        }
-
-        return $out;
-    }
-
-    /**
-     * @return list<int>
-     */
-    private static function ints(mixed $value): array
-    {
-        return is_array($value) ? array_values(array_map(intval(...), array_filter($value, is_numeric(...)))) : [];
     }
 
     /**

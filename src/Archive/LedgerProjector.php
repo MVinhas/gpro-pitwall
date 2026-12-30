@@ -12,9 +12,7 @@ use App\Telemetry\PayloadReader;
  * Projects the money movements one race's archive carries: the transactions of
  * that race's analysis, and the EconomyHistory rows fetched on entering it.
  * Every movement has a fingerprint, so a movement seen in several windows (the
- * economy table repeats recent history) is stored once. An economy movement's
- * fingerprint includes the balance after it: a race batch shares one timestamp,
- * so two movements with the same description and amount differ only by balance.
+ * economy table repeats recent history) is stored once.
  */
 final class LedgerProjector
 {
@@ -65,6 +63,22 @@ final class LedgerProjector
     }
 
     /**
+     * One economy movement, however GPRO dates it: a line reads "Today at 21:34:18", then "Yesterday at
+     * 21:34:18", then "Nov 3rd 2026, 21:34:18", so only the clock time is stable. The balance after it keeps
+     * two equal payments of the same second apart.
+     */
+    public static function economyFingerprint(
+        ?string $at,
+        string $description,
+        int $amount,
+        ?int $balanceAfter,
+    ): string {
+        $clock = preg_match('/\b\d{1,2}:\d{2}:\d{2}\b/', (string) $at, $m) === 1 ? $m[0] : (string) $at;
+
+        return sha1("economy|{$clock}|{$description}|{$amount}|{$balanceAfter}");
+    }
+
+    /**
      * "Season 99, Race 10 - Indianapolis Oval (United States)" -> [99, 10].
      *
      * @param array<string, mixed> $header
@@ -108,7 +122,7 @@ final class LedgerProjector
             'description' => $description,
             'amount' => $amount,
             'balance_after' => $balanceAfter,
-            'fingerprint' => sha1("economy|{$at}|{$description}|{$amount}|{$balanceAfter}"),
+            'fingerprint' => self::economyFingerprint($at, $description, $amount, $balanceAfter),
         ];
         $header === null ? $this->repository->saveIfNew($row) : $this->repository->save($row);
     }

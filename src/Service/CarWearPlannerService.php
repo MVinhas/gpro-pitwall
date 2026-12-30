@@ -262,40 +262,24 @@ final readonly class CarWearPlannerService
     }
 
     /**
-     * The levels above the current one that GPRO offers for each part, with
-     * their price, cheapest level first. Parts with nothing to offer (top
-     * level, every higher level disabled) are left out.
+     * Every price GPRO lists for a new $part, by level.
      *
      * @param array<string, mixed> $carData GPRO Car payload
-     * @return array<string, list<array{level: int, price: int}>> part label → upgrades
+     * @return array<int, int>
      */
-    public function upgradeOptions(array $carData): array
+    public function listedPrices(array $carData, string $part): array
     {
+        $options = $carData[CarWearService::PARTS_MAP[$part]['options'] ?? ''] ?? null;
         $out = [];
-        foreach (CarWearService::PARTS_MAP as $label => $map) {
-            $level = (int) ($carData[$map['lvl']] ?? 0);
-            $options = $carData[$map['options']] ?? null;
-            if (!is_array($options)) {
-                continue;
-            }
-            $found = [];
-            foreach ($options as $opt) {
-                if (
-                    !is_array($opt)
-                    || (int) ($opt['value']['value'] ?? 0) <= 0
-                    || (int) ($opt['newLvl'] ?? 0) <= $level
-                    || in_array($opt['disabled'] ?? null, ['true', true], true)
-                    || (int) ($opt['value']['cost'] ?? 0) <= 0
-                ) {
-                    continue;
-                }
-                $found[] = ['level' => (int) $opt['newLvl'], 'price' => (int) $opt['value']['cost']];
-            }
-            if ($found !== []) {
-                usort($found, static fn (array $a, array $b): int => $a['level'] <=> $b['level']);
-                $out[$label] = $found;
+        foreach (is_array($options) ? $options : [] as $opt) {
+            $level = is_array($opt) ? (int) ($opt['newLvl'] ?? 0) : 0;
+            $cost = is_array($opt) ? (int) ($opt['value']['cost'] ?? 0) : 0;
+            // A positive action buys a new part; zero keeps it and a negative one is a free downgrade.
+            if ($level > 0 && $cost > 0 && (int) ($opt['value']['value'] ?? 0) > 0) {
+                $out[$level] = min($cost, $out[$level] ?? $cost);
             }
         }
+
         return $out;
     }
 
