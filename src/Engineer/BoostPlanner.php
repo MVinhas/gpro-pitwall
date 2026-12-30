@@ -14,13 +14,12 @@ use App\Service\WearAdvisorService;
  * the cost. KEEP is a tunable estimate, not a GPRO rule: the overtakes per attempt in the telemetry corpus of
  * 2026-11-11, by the track's overtaking rating.
  *
- * @phpstan-import-type Round from SeasonBudget
- * @phpstan-import-type Forecast from SeasonBudget
+ * @phpstan-import-type Scenario from WeekendSolver
  * @phpstan-type Parts array<string, array{level: int, start: int|float, track_base: int|float, training?: int|float}>
- * @phpstan-type BoostBlock array{stints: int, why: 'part'|'unpriced'|'cash'|'value', part: ?string, gain: int,
+ * @phpstan-type BoostBlock array{stints: int, why: 'part'|'cash'|'value', part: ?string, gain: int,
  *   cost: int}
  * @phpstan-type BoostChoice array{stints: int, places: float, gain: int, cost: int, blocked: ?BoostBlock}
- * @phpstan-type Refusal array{why: 'part'|'unpriced'|'cash', part: ?string, cost: int}
+ * @phpstan-type Refusal array{why: 'part'|'cash', part: ?string, cost: int}
  */
 final readonly class BoostPlanner
 {
@@ -35,8 +34,10 @@ final readonly class BoostPlanner
     ];
 
     private const int BOOST_CTR = 100;
+    /** A stint that costs parts must clear their price by this much. */
+    private const int MARGIN = 100_000;
 
-    public function __construct(private CarWearService $wear, private SeasonBudget $budget)
+    public function __construct(private CarWearService $wear)
     {
     }
 
@@ -69,86 +70,46 @@ final readonly class BoostPlanner
     }
 
     /**
-     * The stints to run under a plan. A count is ruled out when it takes a part to the limit this race, buys a
-     * part with no known price, or adds spend to a race whose balance then misses the plan's cushion (the last
-     * race: its end target). Its cost is the repairs it adds to the season forecast, so wear that buys no part
-     * before the season ends is free. $mostThatPass takes the highest count left; otherwise the free counts are
-     * taken and a paid one only when its gain clears its cost by CtrValue::MARGIN.
+     * The stints to run under a plan. A count is ruled out when it takes a part to 100 % this race or costs more
+     * than the season could still find, the upgrades it plans included. Its cost is what the extra wear does to the
+     * rest of the plan, so wear that brings no part forward is close to free; past that, a stint has to gain more
+     * than it costs.
      *
-     * @param list<Round> $rounds remaining races, next race first
-     * @param Parts $parts
-     * @param array<string, ?int> $prices
-     * @param list<int> $balances the plan's race-by-race balances, in the order of $rounds
+     * @param Scenario $plan
+     * @param array<string, float> $base the race's base wear by part
      * @return BoostChoice
      */
     public function plan(
-        bool $mostThatPass,
-        array $rounds,
-        array $parts,
-        array $prices,
+        WeekendSolver $solver,
+        array $plan,
+        array $base,
         float $driverFactor,
-        int $ctr,
-        bool $carLocked,
         int $laps,
-        array $balances,
-        int $cushion,
-        int $target,
         float $placesPerStint,
         int $gainPerStint,
     ): array {
-        $limit = WearAdvisorService::THRESHOLD_SWAP;
-        $forecast = fn (array $with): array => $this->budget->forecast(
-            $rounds,
-            $with,
-            $prices,
-            $driverFactor,
-            $ctr,
-            $limit,
-            0,
-            0,
-            0,
-            $carLocked,
-        );
-        $plain = $forecast($parts);
-        $plainRepairs = array_column($plain['rows'], 'repairs');
-        $last = array_key_last($plain['rows']);
-
+        $money = $plan['headroom'] < 0 ? 0 : $plan['headroom'] + SeasonPlan::upgrades($plan['rows']);
         $cost = [0 => 0];
         $refused = [];
         for ($n = 1; $n <= self::MAX_STINTS; $n++) {
-            $part = $this->limitingPart($parts, $driverFactor, $ctr, $laps, $n, $carLocked);
-            if ($part !== null) {
-                $refused[$n] = ['why' => 'part', 'part' => $part, 'cost' => 0];
-                continue;
+            $blocking = null;
+            $added = $solver->costOfWear($plan, fn (string $part, int $level): float => $this->boostWear(
+                ['track_base' => $base[$part] ?? 0.0, 'level' => $level],
+                $driverFactor,
+                $plan['ctr'],
+                $laps,
+                $n,
+            ), $blocking);
+            if ($added === null) {
+                $refused[$n] = ['why' => 'part', 'part' => $blocking, 'cost' => 0];
+            } elseif ($added > $money) {
+                $refused[$n] = ['why' => 'cash', 'part' => null, 'cost' => $added];
+            } else {
+                $cost[$n] = $added;
             }
-
-            $boosted = $forecast($this->withBoostWear($parts, $driverFactor, $ctr, $laps, $n));
-            $unpriced = array_values(
-                array_diff(self::unpriced($boosted['partial']), self::unpriced($plain['partial'])),
-            );
-            if ($unpriced !== []) {
-                $refused[$n] = ['why' => 'unpriced', 'part' => $unpriced[0], 'cost' => 0];
-                continue;
-            }
-
-            $added = 0;
-            $short = 0;
-            foreach ($boosted['rows'] as $i => $row) {
-                $added += $row['repairs'] - ($plainRepairs[$i] ?? 0);
-                $floor = $i === $last ? $target : $cushion;
-                if ($added > 0 && isset($balances[$i]) && $balances[$i] - $added < $floor) {
-                    $short = max($short, $added);
-                }
-            }
-            if ($short > 0) {
-                $refused[$n] = ['why' => 'cash', 'part' => null, 'cost' => $short];
-                continue;
-            }
-
-            $cost[$n] = $added;
         }
 
-        return self::choose($cost, $refused, $mostThatPass, $placesPerStint, $gainPerStint);
+        return self::choose($cost, $refused, false, $placesPerStint, $gainPerStint);
     }
 
     /**
@@ -162,7 +123,7 @@ final readonly class BoostPlanner
         $cost = [0 => 0];
         $refused = [];
         for ($n = 1; $n <= self::MAX_STINTS; $n++) {
-            $part = $this->limitingPart($parts, $driverFactor, $ctr, $laps, $n, true);
+            $part = $this->limitingPart($parts, $driverFactor, $ctr, $laps, $n);
             if ($part === null) {
                 $cost[$n] = 0;
             } else {
@@ -194,7 +155,7 @@ final readonly class BoostPlanner
         if (!$mostThatPass) {
             foreach ($cost as $n => $added) {
                 $net = ($n - $pick) * $gainPerStint - ($added - $cost[$pick]);
-                if ($n > $pick && $net > CtrValue::MARGIN) {
+                if ($n > $pick && $net > self::MARGIN) {
                     $pick = $n;
                 }
             }
@@ -230,7 +191,6 @@ final readonly class BoostPlanner
         int $ctr,
         int $laps,
         int $stints,
-        bool $carLocked,
     ): ?string {
         $limit = WearAdvisorService::THRESHOLD_SWAP;
         foreach ($parts as $label => $part) {
@@ -240,10 +200,7 @@ final readonly class BoostPlanner
             );
             $start = (float) $part['start'];
             if (WearAdvisorService::percent($start + $race) >= $limit) {
-                if ($carLocked || WearAdvisorService::percent($race) >= $limit) {
-                    continue;
-                }
-                $start = 0.0;
+                continue;
             }
 
             $extra = $this->boostWear($part, $driverFactor, $ctr, $laps, $stints);
@@ -256,23 +213,7 @@ final readonly class BoostPlanner
     }
 
     /**
-     * The boost wear rides on the first round only and on a part swapped before it, as training wear does.
-     *
-     * @param Parts $parts
-     * @return Parts
-     */
-    private function withBoostWear(array $parts, float $driverFactor, int $ctr, int $laps, int $stints): array
-    {
-        foreach ($parts as $label => $part) {
-            $parts[$label]['training'] = (float) ($part['training'] ?? 0)
-                + $this->boostWear($part, $driverFactor, $ctr, $laps, $stints);
-        }
-
-        return $parts;
-    }
-
-    /**
-     * @param array{level: int, start: int|float, track_base: int|float, training?: int|float} $part
+     * @param array{level: int, track_base: int|float, ...} $part
      */
     private function boostWear(array $part, float $driverFactor, int $ctr, int $laps, int $stints): float
     {
@@ -282,21 +223,5 @@ final readonly class BoostPlanner
         $atPlan = $this->wear->raceWear($base, $level, $driverFactor, $ctr);
 
         return $stints * self::LAPS_PER_STINT / max(1, $laps) * max(0.0, $atBoost - $atPlan);
-    }
-
-    /**
-     * @param list<string> $partial
-     * @return list<string> the parts a forecast bought without a price
-     */
-    private static function unpriced(array $partial): array
-    {
-        $parts = [];
-        foreach ($partial as $entry) {
-            if (str_ends_with($entry, ' price unknown')) {
-                $parts[] = substr($entry, 0, -strlen(' price unknown'));
-            }
-        }
-
-        return $parts;
     }
 }

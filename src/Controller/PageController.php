@@ -636,8 +636,8 @@ class PageController
             $menu = $this->apiClient->getMenu();
             $division = $this->divisionFromMenu($menu);
             $lapsOverride = null;
+            $testingChoice = null;
             if ($testingTrack !== null) {
-                $testingChoice = null;
                 if ($isAdmin) {
                     try {
                         $testingChoice = $this->raceEngineer->choicesFor(
@@ -666,6 +666,12 @@ class PageController
                 $request->get('cockpit_training_laps'),
                 $lapsOverride,
             );
+            $lapsSet = RaceSettings::remembered($_SESSION, RaceSettings::TRAINING_LAPS);
+            $tested = OfficeFlags::done($office, 'doneTesting');
+            if (self::wholeSession($lapsSet, $testingChoice, $tested, $lapsOverride)) {
+                $cockpitTrainingLaps = $testingLapsLeft;
+                $viewData['cockpit_laps_chosen'] = true;
+            }
             if ($lapsOverride !== null) {
                 $viewData['cockpit_laps_note'] = $lapsOverride;
             }
@@ -738,6 +744,7 @@ class PageController
                 $viewData['sponsor_negotiations'] = $this->sponsorNegotiations();
             }
 
+            $courses = [];
             $trainings = $this->trainingService->getAllTrainings();
             if ($trainings !== []) {
                 $ideal = $division !== null
@@ -752,6 +759,7 @@ class PageController
                 );
                 if ($picks !== []) {
                     $viewData['training_picks'] = array_slice($picks, 0, 3);
+                    $courses = $picks;
                 }
             }
 
@@ -765,6 +773,13 @@ class PageController
                     $trainingWearByPart[(string) $label] = (float) $row['training'];
                 }
             }
+            try {
+                $tyreSuppliers = $this->apiClient->getTyreSuppliers();
+            } catch (\Throwable $e) {
+                error_log('[Engineer] ' . $e::class);
+                $tyreSuppliers = [];
+            }
+            // The Cockpit's swap card and the Engineer read one plan, so both are given all it is made from.
             $engineerContext = [
                 'office'           => $office,
                 'menu'             => $menu,
@@ -778,6 +793,16 @@ class PageController
                 'car_pha'          => $carPha,
                 'group_car_levels' => $groupCarLevels,
                 'training_wear'    => $trainingWearByPart,
+                'ctr'              => $cockpitRisk,
+                'tyre_suppliers'   => $tyreSuppliers,
+                'training_courses' => $courses,
+                'staff_courses'    => self::staffCourses($this->apiClient->getCachedStaffAndFacilities()),
+                'testing_laps_left' => $testingLapsLeft,
+                'testing_targets'  => $viewData['testing_targets'] ?? [],
+                'testing_open'     => $testingTrack !== null,
+                'testing_track'    => $testingTrack,
+                'training_laps'    => $cockpitTrainingLaps,
+                'track_name'       => $trackName,
             ];
 
             if (!isset($wear['error'])) {
@@ -807,14 +832,14 @@ class PageController
                 // a shopping list.
                 $forcedSwaps = $advice['swap'];
                 if ($forcedSwaps !== []) {
-                    // The same season the engineer judges its swaps
-                    // over, so both name the same level. Without it the
-                    // card falls back to ranking for this race.
+                    // The season the engineer plans, asked at this
+                    // card's own risk and laps. Without it the card
+                    // falls back to ranking for this race.
                     try {
-                        $swapSeason = $this->raceEngineer->swapSeason((int) $user['id'], $engineerContext);
+                        $season = $this->raceEngineer->swapPicks((int) $user['id'], $engineerContext);
                     } catch (\Throwable $e) {
                         error_log('[Cockpit] ' . $e::class);
-                        $swapSeason = null;
+                        $season = null;
                     }
                     $swapAdvice = $this->swapAdvisor->advise(
                         $forcedSwaps,
@@ -827,7 +852,8 @@ class PageController
                         $groupCarLevels,
                         $cash,
                         $trainingWearByPart,
-                        $swapSeason,
+                        $season['picks'] ?? null,
+                        $season['why'] ?? '',
                     );
                     $viewData['swap_advice'] = $swapAdvice;
                     $viewData['swap_plan'] = $this->swapAdvisor->summarise(
@@ -846,14 +872,7 @@ class PageController
             }
 
             if ($isEngineerRequest) {
-                try {
-                    $tyreSuppliers = $this->apiClient->getTyreSuppliers();
-                } catch (\Throwable $e) {
-                    error_log('[Engineer] ' . $e::class);
-                    $tyreSuppliers = [];
-                }
                 $engineer = self::buildEngineer($this->raceEngineer, (int) $user['id'], $engineerContext + [
-                    'tyre_suppliers'   => $tyreSuppliers,
                     'group_staff'      => $this->apiClient->getCachedGroupStaff(),
                     'driver_profile'   => $pilot,
                     'driver_market'    => self::driverMarket($this->apiClient),
@@ -861,14 +880,8 @@ class PageController
                     'swap_plan'        => $viewData['swap_plan'] ?? null,
                     'swap_advice'      => $viewData['swap_advice'] ?? null,
                     'training_picks'   => $viewData['training_picks'] ?? [],
-                    'testing_targets'  => $viewData['testing_targets'] ?? [],
-                    'testing_open'     => $testingTrack !== null,
-                    'testing_track'    => $testingTrack,
-                    'training_laps'    => $cockpitTrainingLaps,
-                    'track_name'       => $trackName,
                     'weather'          => $viewData['weather'] ?? null,
                     'setup_stale'      => $setupStale,
-                    'ctr'              => $cockpitRisk,
                 ], self::engineerStale($viewData, $this->syncStale));
                 if ($engineer !== null) {
                     $viewData['engineer'] = $engineer;
@@ -1224,6 +1237,30 @@ class PageController
             $requested,
             TrainingWearProjectionService::MAX_LAPS,
         );
+    }
+
+    /**
+     * Choosing to test on the Engineer means every lap of the session, until the manager sets other laps on the
+     * slider (0 included) or the session has run.
+     */
+    public static function wholeSession(?int $lapsSet, ?string $testingChoice, bool $tested, ?string $override): bool
+    {
+        return $lapsSet === null && $testingChoice === 'do' && !$tested && $override === null;
+    }
+
+    /**
+     * The staff courses on offer. GPRO goes on listing them when it takes none: one was done this race, or the
+     * training level is too low.
+     *
+     * @param array<string, mixed> $facilities GPRO StaffAndFacilities payload
+     * @return list<array<string, mixed>>
+     */
+    public static function staffCourses(array $facilities): array
+    {
+        $courses = $facilities['availTrainings'] ?? null;
+        $open = (int) ($facilities['canTrain'] ?? 1) !== 0 && (int) ($facilities['trainingLevelTooLow'] ?? 0) === 0;
+
+        return $open && is_array($courses) ? array_values(array_filter($courses, is_array(...))) : [];
     }
 
     /**

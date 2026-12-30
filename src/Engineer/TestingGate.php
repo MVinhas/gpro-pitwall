@@ -6,12 +6,14 @@ namespace App\Engineer;
 
 use App\Service\WearAdvisorService;
 
+/**
+ * Whether GPRO lets the car, as it is now, run a testing session, and whether one is worth asking about.
+ */
 final readonly class TestingGate
 {
     public const string CLOSED = 'closed';
     public const string ROOKIE = 'rookie';
     public const string BLOCKED = 'blocked';
-    public const string UNLOCK = 'unlock';
     public const string OPEN = 'open';
 
     /**
@@ -25,16 +27,9 @@ final readonly class TestingGate
 
     /**
      * @param array<string, float|int> $startWear part label => start wear %
-     * @param list<string> $replaced parts this race's car update replaces
      */
-    public static function decide(
-        bool $sessionOpen,
-        ?string $division,
-        string $objective,
-        bool $carUpdated,
-        array $startWear,
-        array $replaced,
-    ): self {
+    public static function decide(bool $sessionOpen, ?string $division, array $startWear): self
+    {
         if (!$sessionOpen) {
             return new self(self::CLOSED);
         }
@@ -45,28 +40,11 @@ final readonly class TestingGate
         $blocking = [];
         foreach ($startWear as $part => $wear) {
             $percent = WearAdvisorService::percent((float) $wear);
-            if ($percent > 90 && !in_array($part, $replaced, true)) {
+            if ($percent > 90) {
                 $blocking[] = ['part' => $part, 'wear' => $percent];
             }
         }
 
-        if ($blocking === []) {
-            return new self(self::OPEN);
-        }
-        if ($objective === SeasonObjective::PROMOTE && !$carUpdated) {
-            return new self(self::UNLOCK, $blocking);
-        }
-
-        return new self(self::BLOCKED, $blocking);
-    }
-
-    public function blocked(): self
-    {
-        return new self(self::BLOCKED, $this->blocking);
-    }
-
-    public function runs(): bool
-    {
-        return $this->state === self::OPEN || $this->state === self::UNLOCK;
+        return $blocking === [] ? new self(self::OPEN) : new self(self::BLOCKED, $blocking);
     }
 }

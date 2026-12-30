@@ -70,7 +70,7 @@ final class RacePointsMigrationTest extends TestCase
 
         $this->assertSame([1 => 10, 2 => 6, 3 => 0, 4 => 1, 5 => null], $this->points('user_race_history'));
         $this->assertSame([1 => 8, 2 => 0, 3 => null], $this->points('race_telemetry'));
-        $this->assertSame(25, (int) $this->db->query('PRAGMA user_version')->fetchColumn());
+        $this->assertSame(26, (int) $this->db->query('PRAGMA user_version')->fetchColumn());
     }
 
     public function testRunningItAgainChangesNothing(): void

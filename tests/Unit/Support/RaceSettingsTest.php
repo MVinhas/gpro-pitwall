@@ -56,4 +56,16 @@ final class RaceSettingsTest extends TestCase
 
         $this->assertSame(100, RaceSettings::resolve($session, RaceSettings::CTR, null, 100));
     }
+
+    public function testAForgottenValueReadsAsNeverSet(): void
+    {
+        $session = [];
+        RaceSettings::resolve($session, RaceSettings::TRAINING_LAPS, '0', 100);
+        RaceSettings::resolve($session, RaceSettings::CTR, '30', 100);
+
+        RaceSettings::forget($session, RaceSettings::TRAINING_LAPS);
+
+        $this->assertNull(RaceSettings::remembered($session, RaceSettings::TRAINING_LAPS));
+        $this->assertSame(30, RaceSettings::remembered($session, RaceSettings::CTR));
+    }
 }

@@ -7,6 +7,7 @@ namespace App\Controller;
 use App\Http\Request;
 use App\Security\Authorize;
 use App\Service\RaceEngineerService;
+use App\Support\RaceSettings;
 
 final readonly class EngineerController
 {
@@ -36,14 +37,18 @@ final readonly class EngineerController
         $season = (string) $request->post('season');
         $race = (string) $request->post('race');
 
+        $item = (string) $request->post('item');
+        $choice = (string) $request->post('choice');
+
         if (ctype_digit($season) && ctype_digit($race)) {
-            $this->engineer->choose(
-                (int) $user['id'],
-                (int) $season,
-                (int) $race,
-                (string) $request->post('item'),
-                (string) $request->post('choice'),
-            );
+            $this->engineer->choose((int) $user['id'], (int) $season, (int) $race, $item, $choice);
+            // A slider left at 0 before the choice is not a wish for a session of 0 laps.
+            if (
+                $item === 'testing' && $choice === 'do'
+                && RaceSettings::remembered($_SESSION, RaceSettings::TRAINING_LAPS) === 0
+            ) {
+                RaceSettings::forget($_SESSION, RaceSettings::TRAINING_LAPS);
+            }
         }
 
         header('Location: /engineer');

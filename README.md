@@ -59,14 +59,12 @@ wait on GPRO: one whose data isn't cached yet opens as an outline and fills in w
   the weekend you entered it with, its money and standings, and the wear and fuel models'
   error against what GPRO reported.
 - **Season** (admin) — results, cash, money by category, team changes, model
-  calibration across one season, and the race engineer's budget and upgrade ranking to
-  season end.
+  calibration across one season, and the race engineer's budget to season end.
 - **Race engineer** (admin) — its own tab under Admin, so the Cockpit stays focused: a season objective
-  proposed from the standings (Promote or Stay, which you can pin), a season budget with what is safe to
-  spend, and this weekend's calls (Clear Track Risk planned from that budget and capped by the driver's energy, part swaps with the level to fit,
-  training, testing, the part upgrade most worth buying, and a nudge when staff and
-  facilities trail your group), plus the season's tyre supplier while the contract window is open and whether to keep, extend or
-  replace your driver (with a shortlist from the market), each with its figure and reason.
+  proposed from the standings (Promote or Stay, which you can pin) and every way to run this weekend (testing,
+  car update, smoking parts, risk) planned to the season's last race, with the best one as the advice. Accept or
+  decline testing, training or a smoking part and the rest is planned again around it. It also covers the season's
+  tyre supplier while the contract window is open and whether to keep, extend or replace your driver.
 - **Admin** — division baselines, user management with an append-only audit log, and
   **Race Intelligence**: an anonymous collective race corpus segmented by level, built
   from data managers already sync. Rows carry no user identifier of any kind.
@@ -170,7 +168,7 @@ Source of truth is GitHub; deployment is a manual file copy to any PHP 8.6 host.
 - **Twig 3** templates; **Tailwind v4** compiled to a static asset (no CDN, no in-browser compile). Light and dark themes ship in one stylesheet: every design token is a CSS `light-dark()` pair switched by `color-scheme`, so System mode tracks the OS with zero JavaScript.
 - **SQLite** via PDO — emails and API tokens encrypted at rest (AES-256-GCM).
 - **PHPMailer 7** for SMTP; dev writes `.eml` files instead.
-- **PHPUnit 13** — 2712 tests, 8787 assertions — with **PHPStan level 8** and enforced type-declaration coverage (100% return/property/constant + `strict_types`; 99.5% param). Twig linted by a native `bin/twig_lint.php` built on Twig's own parser. CI measures statement coverage with `pcov` and enforces a floor (currently 59%, ratcheted up as coverage grows).
+- **PHPUnit 13** — 2781 tests, 19419 assertions — with **PHPStan level 8** and enforced type-declaration coverage (100% return/property/constant + `strict_types`; 99.5% param). Twig linted by a native `bin/twig_lint.php` built on Twig's own parser. CI measures statement coverage with `pcov` and enforces a floor (currently 59%, ratcheted up as coverage grows).
 - **Timestamps stored and served as UTC**, localised per visitor in the browser — no server-side timezone config.
 
 ## Architecture

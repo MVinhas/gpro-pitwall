@@ -227,6 +227,16 @@ final class GproApiClient
         );
     }
 
+    /**
+     * The stored staff payload only: a page view never spends a call on it.
+     *
+     * @return array<string, mixed>
+     */
+    public function getCachedStaffAndFacilities(): array
+    {
+        return $this->stored($this->userKey('staff_facilities'), '/gb/backend/api/v2/StaffAndFacilities') ?? [];
+    }
+
     /** @return array<string, mixed> */
     public function getTechnicalDirector(bool $forceRefresh = false): array
     {

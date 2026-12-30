@@ -20,6 +20,14 @@ final class LedgerCategoriesTest extends TestCase
         yield 'sponsors' => ['Sponsor money', 'Sponsors'];
         yield 'race finish' => ['Race 8 finish position (11)', 'Prize money'];
         yield 'qualifying position' => ['Qualifying position (11)', 'Prize money'];
+        yield 'early qualifying bonus' => ['Early qualifying bonus (Q1)', 'Prize money'];
+        yield 'race finish, analysis wording' => ['Driver race position (21)', 'Prize money'];
+        yield 'qualifying, analysis wording' => ['Driver qualifying position (31)', 'Prize money'];
+        yield 'driver salary, analysis wording' => ['Driver salary', 'Salaries'];
+        yield 'staff salary, analysis wording' => ['Staff salary', 'Salaries'];
+        yield 'director salary, analysis wording' => ['Technical director salary', 'Salaries'];
+        yield 'driver training' => ['Driver training costs: Fitness class', 'Training'];
+        yield 'staff training' => ['Staff training: Efficiency', 'Training'];
         yield 'driver salary' => ['Salary for your driver', 'Salaries'];
         yield 'staff salary' => ['Salary for your staff', 'Salaries'];
         yield 'facilities' => ['Facility costs', 'Facilities'];
@@ -41,7 +49,7 @@ final class LedgerCategoriesTest extends TestCase
     public function testOrderListsEveryCategoryWithOtherLast(): void
     {
         $this->assertSame(
-            ['Sponsors', 'Prize money', 'Salaries', 'Facilities', 'Tyres', 'Track time', 'Other'],
+            ['Sponsors', 'Prize money', 'Salaries', 'Facilities', 'Tyres', 'Track time', 'Training', 'Other'],
             LedgerCategories::ORDER,
         );
     }

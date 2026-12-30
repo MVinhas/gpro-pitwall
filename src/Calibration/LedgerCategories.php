@@ -6,15 +6,20 @@ namespace App\Calibration;
 
 final readonly class LedgerCategories
 {
-    public const array ORDER = ['Sponsors', 'Prize money', 'Salaries', 'Facilities', 'Tyres', 'Track time', 'Other'];
+    public const array ORDER = [
+        'Sponsors', 'Prize money', 'Salaries', 'Facilities', 'Tyres', 'Track time', 'Training', 'Other',
+    ];
 
     private const array PATTERNS = [
         'Sponsors' => '/^Sponsor/i',
-        'Prize money' => '/^(Race \d+ finish position|Qualifying position)/i',
-        'Salaries' => '/^Salar/i',
+        // The race analysis words the same payments its own way ("Driver race position", "Driver salary").
+        'Prize money' => '/^(Race \d+ finish position|(Driver )?Qualifying position|Driver race position'
+            . '|Early qualifying bonus)/i',
+        'Salaries' => '/^(Salar|(Driver|Staff|Technical director) salary)/i',
         'Facilities' => '/^Facilit/i',
         'Tyres' => '/^Tyre/i',
         'Track time' => '/^(Practice lap|Qualify \d+ lap|Testing session)/i',
+        'Training' => '/^(Driver|Staff) training/i',
     ];
 
     public static function categorise(string $description): string

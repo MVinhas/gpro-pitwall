@@ -35,11 +35,11 @@ final class SeasonBudgetCardTest extends TestCase
 
     /**
      * @param array<string, mixed> $row
-     * @param array<string, mixed> $spend
+     * @param array<string, mixed> $end
      * @param list<string> $partial
      * @return array<string, mixed>
      */
-    private static function budget(array $row = [], array $spend = [], array $partial = [], string $target = 'End above $4M'): array
+    private static function budget(array $row = [], array $end = [], array $partial = [], string $target = 'End above $4M'): array
     {
         return [
             'season' => 107,
@@ -49,11 +49,11 @@ final class SeasonBudgetCardTest extends TestCase
             'view' => [
                 'as_of' => 'As of race 8',
                 'target' => $target,
-                'spend' => array_merge(['value' => '$1.2M', 'tone' => 'ink'], $spend),
+                'end' => array_merge(['value' => 'About $57M', 'note' => '', 'tone' => 'ink'], $end),
                 'rows' => [array_merge([
                     'race' => 9, 'track' => 'Monza',
-                    'replaced' => [['part' => 'Engine', 'cost' => '$180k'], ['part' => 'Gearbox', 'cost' => '$90k']],
-                    'replaced_none' => '',
+                    'replaced' => [['part' => 'Engine L5', 'cost' => '$180k'], ['part' => 'Gearbox L4', 'cost' => 'free']],
+                    'replaced_none' => '—',
                     'running' => '$300k', 'income' => '$900k',
                     'balance' => '$4.4M', 'balance_note' => '', 'tone' => 'ink',
                 ], $row)],
@@ -69,15 +69,15 @@ final class SeasonBudgetCardTest extends TestCase
 
         $this->assertStringContainsString('id="season-budget"', $html);
         $this->assertStringContainsString('Budget to season end', $text);
-        $this->assertStringContainsString("As of race 8 · forecast at CTR 41, the engineer's advice", $text);
+        $this->assertStringContainsString("As of race 8 · the engineer's plan, with CTR 41 this race", $text);
         $this->assertStringContainsString('End above $4M', $text);
-        $this->assertStringContainsString('Safe to spend', $text);
-        $this->assertStringContainsString('$1.2M', $text);
+        $this->assertStringContainsString('Season ends on About $57M', $text);
         $this->assertStringContainsString('Monza', $text);
-        $this->assertStringContainsString('Engine · $180k, Gearbox · $90k', $text);
+        $this->assertStringContainsString('Engine L5 · $180k, Gearbox L4 · free', $text);
         $this->assertStringContainsString('$4.4M', $text);
         $this->assertStringContainsString(
-            "Repairs at today's part prices; income is the latest sponsor money plus this season's average prize money.",
+            "Parts at today's prices, each at the level the plan fits; income follows the car's strength and risk from "
+                . "this season's average prize money.",
             $text,
         );
         $this->assertStringNotContainsString('Forecast partial', $text);
@@ -100,8 +100,8 @@ final class SeasonBudgetCardTest extends TestCase
     {
         $html = $this->html(self::budget());
 
-        $this->assertMatchesRegularExpression('/Engine<span class="hidden sm:inline"> · \$180k<\/span>/', $html);
-        $this->assertMatchesRegularExpression('/Gearbox<span class="hidden sm:inline"> · \$90k<\/span>/', $html);
+        $this->assertMatchesRegularExpression('/Engine L5<span class="hidden sm:inline"> · \$180k<\/span>/', $html);
+        $this->assertMatchesRegularExpression('/Gearbox L4<span class="hidden sm:inline"> · free<\/span>/', $html);
     }
 
     public function testTheSectionClearsTheStickyTabBar(): void
@@ -115,7 +115,7 @@ final class SeasonBudgetCardTest extends TestCase
         $budget['view']['as_of'] = 'Season 108 · as of race 1';
 
         $this->assertStringContainsString(
-            "Season 108 · as of race 1 · forecast at CTR 41, the engineer's advice",
+            "Season 108 · as of race 1 · the engineer's plan, with CTR 41 this race",
             $this->text($budget),
         );
     }
@@ -134,13 +134,13 @@ final class SeasonBudgetCardTest extends TestCase
         $this->assertMatchesRegularExpression('/text-red-700[^>]*>\s*-\$50k · negative/', $html);
     }
 
-    public function testNothingToSpareIsAmberAndOverBudgetIsRed(): void
+    public function testOverBudgetIsRedAndTaxIsSaid(): void
     {
-        $amber = $this->html(self::budget(spend: ['value' => 'Nothing to spare', 'tone' => 'amber']));
-        $red = $this->html(self::budget(spend: ['value' => 'Over budget by $250k', 'tone' => 'red']));
+        $red = $this->html(self::budget(end: ['value' => 'Over budget by $250k', 'tone' => 'red']));
+        $taxed = $this->text(self::budget(end: ['note' => 'after $2.2M of season-end tax']));
 
-        $this->assertMatchesRegularExpression('/text-amber-700[^>]*>\s*Nothing to spare/', $amber);
         $this->assertMatchesRegularExpression('/text-red-700[^>]*>\s*Over budget by \$250k/', $red);
+        $this->assertStringContainsString('About $57M after $2.2M of season-end tax', $taxed);
     }
 
     public function testPartialForecastIsNamed(): void
@@ -172,10 +172,8 @@ final class SeasonBudgetCardTest extends TestCase
         $this->assertSame('', trim($this->html(null, over: true)));
     }
 
-    public function testWearUnknownRowReadsItsNote(): void
+    public function testARaceWithoutSwapsReadsADash(): void
     {
-        $text = $this->text(self::budget(['replaced' => [], 'replaced_none' => 'wear unknown']));
-
-        $this->assertStringContainsString('Monza wear unknown $300k', $text);
+        $this->assertStringContainsString('Monza — $300k', $this->text(self::budget(['replaced' => []])));
     }
 }

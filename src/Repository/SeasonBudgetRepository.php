@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Repository;
 
+use App\Engineer\SeasonPlan;
 use PDO;
 
 /**
@@ -13,8 +14,6 @@ use PDO;
  */
 class SeasonBudgetRepository
 {
-    private const int PLAN_VERSION = 2;
-
     public function __construct(private readonly PDO $pdo)
     {
     }
@@ -62,7 +61,7 @@ class SeasonBudgetRepository
         }
 
         $plan = json_decode($row['plan_json'], true);
-        if (!is_array($plan) || ($plan['v'] ?? null) !== self::PLAN_VERSION) {
+        if (!is_array($plan) || ($plan['v'] ?? null) !== SeasonPlan::VERSION) {
             return null;
         }
 

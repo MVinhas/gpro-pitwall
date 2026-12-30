@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Database;
 
 use PDO;
+use App\Archive\LedgerProjector;
 use App\Security\ApiTokenCrypto;
 use App\Support\RacePoints;
 
@@ -17,7 +18,7 @@ class DatabaseSeeder
      * calls migrate() on every request; this version lets a warm database skip
      * the entire DDL + scan + legacy-encryption pass.
      */
-    private const int SCHEMA_VERSION = 25;
+    private const int SCHEMA_VERSION = 26;
 
     /** Race-time facts added to both race tables (see addReplayColumns()). */
     private const array REPLAY_COLUMNS = [
@@ -82,10 +83,12 @@ class DatabaseSeeder
         $this->recomputeRacePoints();
         $this->createUserApiArchiveTable();
         $this->createProjectionTables();
+        $this->dedupeEconomyLedger();
         $this->createSeasonObjectiveTable();
         $this->migrateSeasonObjectiveToStay();
         $this->createSeasonBudgetTable();
         $this->createWeekendChoiceTable();
+        $this->widenWeekendChoiceItems();
         $this->dropDeprecatedTables();
 
 
@@ -843,6 +846,66 @@ class DatabaseSeeder
     }
 
     /**
+     * Before version 26 an economy line's fingerprint carried its date as GPRO words it, so one payment was
+     * stored again each time "Today" became "Yesterday" and then a full date, and every sum over the ledger
+     * counted it up to three times. Rewrites each fingerprint without the date and keeps one row per payment:
+     * the fully dated one, filed under the race its header named. A no-op once the fingerprints match.
+     */
+    private function dedupeEconomyLedger(): void
+    {
+        $this->db->exec('BEGIN IMMEDIATE');
+        try {
+            // Relative dates carry markup; the full date sorts first, so it is the row kept.
+            $rows = $this->db->query(
+                "SELECT id, user_id, occurred_at, description, amount, balance_after, fingerprint
+                 FROM user_economy_ledger WHERE source = 'economy'
+                 ORDER BY user_id, instr(COALESCE(occurred_at, ''), '<') > 0, id DESC"
+            );
+            $delete = [];
+            $update = [];
+            $user = null;
+            $seen = [];
+            foreach ($rows === false ? [] : $rows as $row) {
+                if ($row['user_id'] !== $user) {
+                    $user = $row['user_id'];
+                    $seen = [];
+                }
+                $fingerprint = LedgerProjector::economyFingerprint(
+                    $row['occurred_at'] === null ? null : (string) $row['occurred_at'],
+                    (string) $row['description'],
+                    (int) $row['amount'],
+                    $row['balance_after'] === null ? null : (int) $row['balance_after'],
+                );
+                if (isset($seen[$fingerprint])) {
+                    $delete[] = (int) $row['id'];
+                    continue;
+                }
+                $seen[$fingerprint] = true;
+                if ($row['fingerprint'] !== $fingerprint) {
+                    $update[(int) $row['id']] = $fingerprint;
+                }
+            }
+            if ($rows !== false) {
+                $rows->closeCursor();
+            }
+            // Deletes first: a duplicate may already hold the fingerprint the kept row is about to take.
+            $drop = $this->db->prepare('DELETE FROM user_economy_ledger WHERE id = :id');
+            foreach ($delete as $id) {
+                $drop->execute([':id' => $id]);
+            }
+            $set = $this->db->prepare('UPDATE user_economy_ledger SET fingerprint = :f WHERE id = :id');
+            foreach ($update as $id => $fingerprint) {
+                $set->execute([':f' => $fingerprint, ':id' => $id]);
+            }
+            $this->db->exec('COMMIT');
+        } catch (\Throwable $e) {
+            $this->db->exec('ROLLBACK');
+
+            throw $e;
+        }
+    }
+
+    /**
      * The objective a manager pinned for a season. Not derived from the
      * archive, so unlike the projection tables it cannot be rebuilt.
      */
@@ -935,8 +998,8 @@ class DatabaseSeeder
     }
 
     /**
-     * Whether the manager will do or skip a weekend's testing and training. A decision, not derived from the
-     * archive, so it cannot be rebuilt.
+     * What the manager decided for a weekend: testing, driver and staff training, a smoking part. A decision, not
+     * derived from the archive, so it cannot be rebuilt.
      */
     private function createWeekendChoiceTable(): void
     {
@@ -945,7 +1008,7 @@ class DatabaseSeeder
                 user_id INTEGER NOT NULL,
                 season INTEGER NOT NULL,
                 race INTEGER NOT NULL,
-                item TEXT NOT NULL CHECK (item IN ('testing', 'training')),
+                item TEXT NOT NULL CHECK (item IN ('testing', 'training', 'staff', 'smoke')),
                 choice TEXT NOT NULL CHECK (choice IN ('do', 'skip')),
                 updated_at TEXT NOT NULL DEFAULT (datetime('now')),
                 FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -955,6 +1018,39 @@ class DatabaseSeeder
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_user_weekend_choice
              ON user_weekend_choice (user_id, season, race, item)"
         );
+    }
+
+    /**
+     * Rebuilds a choice table whose CHECK still only knows testing and training. SQLite cannot alter a CHECK in
+     * place. A no-op once the table knows the newer items.
+     */
+    private function widenWeekendChoiceItems(): void
+    {
+        $stmt = $this->db->query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'user_weekend_choice'");
+        $sql = $stmt === false ? false : $stmt->fetchColumn();
+        if ($stmt !== false) {
+            $stmt->closeCursor();
+        }
+        if (!is_string($sql) || str_contains($sql, "'smoke'")) {
+            return;
+        }
+
+        $this->db->beginTransaction();
+        try {
+            $this->db->exec('ALTER TABLE user_weekend_choice RENAME TO user_weekend_choice_old');
+            $this->db->exec('DROP INDEX IF EXISTS idx_user_weekend_choice');
+            $this->createWeekendChoiceTable();
+            $this->db->exec(
+                'INSERT INTO user_weekend_choice (user_id, season, race, item, choice, updated_at)
+                 SELECT user_id, season, race, item, choice, updated_at FROM user_weekend_choice_old'
+            );
+            $this->db->exec('DROP TABLE user_weekend_choice_old');
+            $this->db->commit();
+        } catch (\Throwable $e) {
+            $this->db->rollBack();
+
+            throw $e;
+        }
     }
 
     private function createVerificationTokensTable(): void

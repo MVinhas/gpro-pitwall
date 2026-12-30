@@ -59,6 +59,8 @@
                 </div>
                 {% if cockpit_laps_note|default(null) %}
                     <p class="t-caption mt-1">{{ cockpit_laps_note }}</p>
+                {% elseif cockpit_laps_chosen|default(false) %}
+                    <p class="t-caption mt-1">You chose to test on the Engineer, so a full session is counted.</p>
                 {% else %}
                     <p class="t-caption mt-1">Run at {{ cockpit_testing_track }}, the testing track, before this race.</p>
                 {% endif %}

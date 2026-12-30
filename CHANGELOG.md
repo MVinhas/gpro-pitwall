@@ -6,6 +6,38 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Every release is published as an annotated git tag of the same name.
 
+## [1.22.4] - 2026-12-30
+
+### Changed
+- The race engineer plans the whole weekend as one. Testing, car update, smoking parts, courses and risk used to be
+  judged apart, so it could advise a test and, next to it, a smoking part whose wear left the test out. Every way to run
+  the weekend is now planned to the season's last race, with the test's wear in it, and the best one is the advice.
+- Testing, letting a part smoke, driver training and staff training can each be accepted or declined, and the whole
+  card is planned again around the choice. A table shows every option with its cost, strength and season end. A part
+  that would likely break is never offered to smoke.
+- Stay means the same car strength for the least money: no level up for a part that still finishes, no risk that costs
+  more in parts than its places pay. Promote buys the most places the season can pay for and keeps half of the starting
+  cash when it can.
+- Promote is only proposed up to 0.5 points per race left behind the line, down from 2: of 146 finished group seasons,
+  few came back from further.
+- The Cockpit's swap picks and the Season budget read the same plan. The budget shows each part's level, the season-end
+  tax above $50M and what the season ends on; the upgrade ranking is gone, as the plan already holds it.
+- A boost stint goes when it gains more than the parts it brings forward cost, on either objective. Upgrades the plan
+  still means to buy count as money for a dearer tyre supplier.
+
+### Fixed
+- The money ledger held one payment up to three times: GPRO words a date as "Today", "Yesterday", then the day, and the
+  race analysis lists the same payments again. Income read about twice what it was, and so did "Safe to spend". Stored
+  duplicates are removed on the first request after the update.
+- Cash after a race on the Season screen could show a balance from the middle of the race week.
+- Laps left over from a testing session already run no longer count another $1M: GPRO charges a session once a race.
+- A staff course is no longer advised when GPRO takes none this race.
+
+### Security
+- **Security:** PHPMailer 7.5.0 → 7.5.3 (constraint now `^7.5.1`), clearing an advisory published 2026-12-28 against
+  versions up to 7.5.0: an endless loop when header text is encoded in a Japanese character set. Pitwall sends UTF-8
+  only, but `composer audit` fails CI on any advisory.
+
 ## [1.22.3] - 2026-12-23
 
 ### Security

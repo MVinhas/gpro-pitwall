@@ -448,7 +448,7 @@ final class ArchiveProjectorTest extends TestCase
         $this->assertSame('economy', $economy['source']);
         $this->assertSame(130, (int) $economy['balance_after']);
         $this->assertSame('2026-10-20 21:00:01', $economy['occurred_at']);
-        $this->assertSame(sha1('economy|2026-10-20 21:00:01|Facility fee|-20|130'), $economy['fingerprint']);
+        $this->assertSame(sha1('economy|21:00:01|Facility fee|-20|130'), $economy['fingerprint']);
     }
 
     /** @return array<string, mixed> */
@@ -533,6 +533,30 @@ final class ArchiveProjectorTest extends TestCase
         ]], 6, 'Page=1&show=table');
         $this->projector->projectRace(self::USER, self::SEASON, 6);
         $this->assertSame(5, (int) $this->db->query('SELECT race FROM user_economy_ledger')->fetchColumn());
+    }
+
+    /** GPRO dates a fresh line "Today" or "Yesterday" and an older one in full: one payment, one row. */
+    public function testAPaymentSeenUnderARelativeAndAFullDateIsStoredOnce(): void
+    {
+        $header = ['type' => 'header', 'desc' => 'Season 107, Race 5 - Imola (Italy)'];
+        $pay = ['desc' => 'Race 5 finish position (3)', 'amount' => '100', 'balanceAfter' => '900'];
+        foreach (
+            [
+                '<font color="yellow"><b>Today</b></font> at 21:34:18',
+                '<strong class="orange">Yesterday</strong> at 21:34:18',
+                'Nov 3rd 2026, 21:34:18',
+            ] as $i => $at
+        ) {
+            $this->put('EconomyHistory', ['data' => [$header, $pay + ['datetime' => $at]]], 6, 'Page=' . $i);
+        }
+
+        $this->projector->projectRace(1, 107, 6);
+
+        $this->assertSame(1, $this->rows('user_economy_ledger'));
+        $this->assertSame(
+            'Nov 3rd 2026, 21:34:18',
+            $this->row('SELECT occurred_at FROM user_economy_ledger')['occurred_at'] ?? null,
+        );
     }
 
     public function testEconomyRowWithoutDatetimeIsStoredWithNullOccurredAt(): void

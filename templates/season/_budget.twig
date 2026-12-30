@@ -5,7 +5,7 @@
     <section id="season-budget" class="card scroll-mt-16" aria-labelledby="season-budget-title">
         <div class="card-hd">
             <h2 id="season-budget-title" class="t-heading">Budget to season end</h2>
-            <p class="t-caption mt-1">{{ budget.view.as_of }} · forecast at CTR {{ budget.plan.ctr }}, the engineer's advice</p>
+            <p class="t-caption mt-1">{{ budget.view.as_of }} · the engineer's plan, with CTR {{ budget.plan.ctr }} this race</p>
         </div>
         <div class="card-bd space-y-4">
             <dl class="grid gap-4 sm:grid-cols-2">
@@ -14,8 +14,8 @@
                     <dd class="mt-1 text-sm font-semibold text-slate-900">{{ budget.view.target }}</dd>
                 </div>
                 <div>
-                    <dt class="t-label">Safe to spend</dt>
-                    <dd class="mt-1 text-sm font-semibold {{ tone_class[budget.view.spend.tone] }}">{{ budget.view.spend.value }}</dd>
+                    <dt class="t-label">Season ends on</dt>
+                    <dd class="mt-1 text-sm font-semibold {{ tone_class[budget.view.end.tone] }}">{{ budget.view.end.value }}{% if budget.view.end.note %} <span class="font-normal text-slate-600">{{ budget.view.end.note }}</span>{% endif %}</dd>
                 </div>
             </dl>
 
@@ -52,7 +52,7 @@
                 </table>
             </div>
 
-            <p class="t-caption">Repairs at today's part prices; income is the latest sponsor money plus this season's average prize money.</p>
+            <p class="t-caption">Parts at today's prices, each at the level the plan fits; income follows the car's strength and risk from this season's average prize money.</p>
             {% if budget.view.partial %}
                 <p class="t-caption">Forecast partial: {{ budget.view.partial }}</p>
             {% endif %}

@@ -113,12 +113,12 @@ final class TyreSupplierAdvisorTest extends TestCase
     }
 
     /**
-     * @return array{rows: list<array{balance: int}>, cushion: int, target: int}
+     * @return array{rows: list<array{balance: int, replaced: list<array<string, mixed>>}>, cushion: int, target: int}
      */
     private function plan(int $balance): array
     {
         return [
-            'rows' => array_fill(0, 17, ['balance' => $balance]),
+            'rows' => array_fill(0, 17, ['balance' => $balance, 'replaced' => []]),
             'cushion' => 0,
             'target' => 0,
         ];
@@ -268,6 +268,24 @@ final class TyreSupplierAdvisorTest extends TestCase
         self::assertSame('band', $short['reason']);
         self::assertSame('Contimental', $short['best']);
         self::assertSame('close', $verdicts['Contimental']);
+    }
+
+    /** A plan that spends what it has on upgrades can still sign a dearer supplier: by buying fewer of them. */
+    public function testUpgradesStillToBuyCountAsMoneyForTyres(): void
+    {
+        $signed = function (string $kind, int $race): string {
+            $plan = $this->plan(40000000);
+            $plan['rows'][$race]['replaced'][] = ['part' => 'Engine', 'cost' => 10000000, 'level' => 5, 'kind' => $kind];
+            $advice = TyreSupplierAdvisor::advise(self::FEED, 'Pro', $this->season(), 150, 193, $plan, 2000000);
+            self::assertNotNull($advice);
+
+            return $advice['pick'];
+        };
+
+        self::assertSame('Badyear', $signed('upgrade', 3));
+        self::assertSame('Dunnolop', $signed('sidegrade', 3));
+        // Bought at the last race, it frees nothing for the bills before it.
+        self::assertNotSame('Badyear', $signed('upgrade', 16));
     }
 
     public function testTheBudgetChargesTheExtraCostFromTheFirstRaceOn(): void

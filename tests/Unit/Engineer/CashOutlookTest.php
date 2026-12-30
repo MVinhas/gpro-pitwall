@@ -11,7 +11,7 @@ use PHPUnit\Framework\TestCase;
 #[CoversClass(CashOutlook::class)]
 final class CashOutlookTest extends TestCase
 {
-    private const array UNKNOWN = ['known' => false, 'committed' => null, 'income' => null, 'free_cash' => null, 'end_committed' => null];
+    private const array UNKNOWN = ['known' => false, 'committed' => null, 'income' => null, 'free_cash' => null, 'end_committed' => null, 'training' => null];
 
     /**
      * @param array<string, mixed> $overrides
@@ -53,7 +53,68 @@ final class CashOutlookTest extends TestCase
             'income' => 1200000,
             'free_cash' => 5060000,
             'end_committed' => 5060000,
+            'training' => 0,
         ], $out);
+    }
+
+    /** Practice costs land on the ledger before the race is run: that weekend has no salaries or prizes yet. */
+    public function testAWeekendStillWaitingForItsRaceIsNotAveragedIn(): void
+    {
+        $ledger = [
+            ...$this->ledger(),
+            ['race' => 10, 'description' => 'Practice lap costs', 'amount' => -50000],
+            ['race' => 10, 'description' => 'Facility upgrade 2 levels: Pitstop training center', 'amount' => -700000],
+        ];
+
+        $out = CashOutlook::from($this->state(), $ledger, 2000000, 9);
+
+        $this->assertSame(860000, $out['committed']);
+        $this->assertSame(1200000, $out['income']);
+        $this->assertSame(90000, CashOutlook::latestTyreCost($ledger));
+    }
+
+    public function testLapCostsAndTheEarlyQualifyingBonusCountEveryRace(): void
+    {
+        $ledger = [
+            ...$this->ledger(),
+            ['race' => 8, 'description' => 'Qualify 1 lap costs', 'amount' => -100000],
+            ['race' => 9, 'description' => 'Qualify 1 lap costs', 'amount' => -100000],
+            ['race' => 9, 'description' => 'Practice lap costs', 'amount' => -50000],
+            ['race' => 9, 'description' => 'Testing session costs', 'amount' => -1000000],
+            ['race' => 8, 'description' => 'Early qualifying bonus (Q1)', 'amount' => 400000],
+            ['race' => 9, 'description' => 'Early qualifying bonus (Q1)', 'amount' => 400000],
+        ];
+
+        $out = CashOutlook::from($this->state(), $ledger, 0, 1);
+
+        // Laps average (100k + 150k) / 2; a testing session is a decision, not a running cost.
+        $this->assertSame(860000 + 125000, $out['committed']);
+        $this->assertSame(1200000 + 400000, $out['income']);
+    }
+
+    /** What the manager usually spends on training is kept apart: this weekend's course is still a decision. */
+    public function testUsualTrainingIsAveragedOverTheRacesRun(): void
+    {
+        $ledger = [
+            ...$this->ledger(),
+            ['race' => 8, 'description' => 'Driver training costs: Fitness class', 'amount' => -750000],
+            ['race' => 9, 'description' => 'Staff training: Efficiency', 'amount' => -250000],
+        ];
+
+        $out = CashOutlook::from($this->state(), $ledger, 0, 1);
+
+        $this->assertSame(500000, $out['training']);
+        $this->assertSame(860000, $out['committed']);
+    }
+
+    public function testAFacilityUpgradeIsNotARunningCost(): void
+    {
+        $ledger = [
+            ...$this->ledger(),
+            ['race' => 9, 'description' => 'Facility upgrade 20 levels: Pitstop training center', 'amount' => -9000000],
+        ];
+
+        $this->assertSame(860000, CashOutlook::from($this->state(), $ledger, 0, 1)['committed']);
     }
 
     public function testNoTdCountsAsZero(): void
